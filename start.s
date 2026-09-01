@@ -1,8 +1,8 @@
-.section .text
+.section .text.startup
 .global _start
 
 _start:
     call main
 
-loop:
-    j loop
+1:
+    j 1b
