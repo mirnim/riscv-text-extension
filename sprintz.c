@@ -81,28 +81,23 @@ void rowPacking(short input[][DIMENSION_NUM], short bit_lengths[DIMENSION_NUM], 
 void bitPacking(short input[][DIMENSION_NUM], int input_count, byte output[]) {
     int output_position = 0;
     for (int i = 0; i < input_count/8; i++){
-        debug_output[0] = 4;
         short block[8][DIMENSION_NUM];
         for (int j = 0; j < 8; j++){
             for (int k = 0; k < DIMENSION_NUM; k++){
                 block[j][k] = input[i*8+j][k];
             }
         }
-        debug_output[0] = 5;
         short bit_lengths[DIMENSION_NUM] = {0};
         getBitLength(block, bit_lengths);
-        debug_output[0] = 6;
         short header = 0;
         for (int j = 0; j < DIMENSION_NUM; j++) {
             header |= (bit_lengths[j] & 0xF) << (12 - j * 4); //CHANGE WHEN NOT 16 BITS
         }
-        debug_output[0] = 7;
         output[output_position] = (header >> 8) & 0xFF;
         output[output_position + 1] = header & 0xFF;
-        debug_output[0] = 8;
         rowPacking(block, bit_lengths, output + output_position + 2);
-        debug_output[0] = 9;
         output_position += 2 + 8 * getRowBytes(bit_lengths);
+        debug_output[0] = 9;
     }   
 }
 
