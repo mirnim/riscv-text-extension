@@ -5,22 +5,16 @@
 typedef unsigned char byte;
 static volatile byte* debug_output = (volatile byte*)1000; //1 is delta, 2 is zigzag, 3 is bitpacking
 
-void deltaEncoding(const short input[][DIMENSION_NUM], int sample_count, short output[][DIMENSION_NUM]) {
-    for (int d = 0; d < DIMENSION_NUM; d++) output[0][d] = input[0][d];
+void deltaZigzagEncoding(const short input[][DIMENSION_NUM], int sample_count, short output[][DIMENSION_NUM]) {
+    for (int d = 0; d < DIMENSION_NUM; d++) output[0][d] = ((input[0][d] << 1) ^ (input[0][d] >> 15));
     for (int i = 1; i < sample_count; i++) {
         for (int d = 0; d < DIMENSION_NUM; d++) {
-            output[i][d] = input[i][d] - input[i-1][d];
+            short temp = input[i][d] - input[i-1][d];
+            output[i][d] = ((temp << 1) ^ (temp >> 15));
         }
     }
 }
 
-void zigzagEncoding(const short input[][DIMENSION_NUM], int input_count, short output[][DIMENSION_NUM]) {
-    for (int i = 0; i < input_count; i++){
-        for (int j = 0; j < DIMENSION_NUM; j++) {
-            output[i][j] = (input[i][j] << 1) ^ (input[i][j] >> 15);
-        }
-    }
-}
 
 void getBitLength(const short input[8][DIMENSION_NUM], short output[DIMENSION_NUM]) {
     short results[DIMENSION_NUM] = {0};
@@ -89,15 +83,14 @@ void bitPacking(short input[][DIMENSION_NUM], int input_count, byte output[]) {
         }
         short bit_lengths[DIMENSION_NUM] = {0};
         getBitLength(block, bit_lengths);
-        short header = 0;
+        unsigned short header = 0;
         for (int j = 0; j < DIMENSION_NUM; j++) {
-            header |= (bit_lengths[j] & 0xF) << (12 - j * 4); //CHANGE WHEN NOT 16 BITS
+            header |= ((unsigned short)bit_lengths[j] & 0xF) << (12 - j * 4); //CHANGE WHEN NOT 16 BITS
         }
         output[output_position] = (header >> 8) & 0xFF;
         output[output_position + 1] = header & 0xFF;
         rowPacking(block, bit_lengths, output + output_position + 2);
         output_position += 2 + 8 * getRowBytes(bit_lengths);
-        debug_output[0] = 9;
     }   
 }
 
@@ -111,15 +104,9 @@ int main(){
     // static byte byte_output[1024];
     byte* byte_output = (byte*)500;
     for (int i = 0; i < 64; i++) byte_output[i] = 0;
-    static short deltaOutput[DATA_LENGTH][DIMENSION_NUM];
-    static short zigzagOutput[DATA_LENGTH][DIMENSION_NUM];
-    debug_output[0] = 1;
-    deltaEncoding(samples1, DATA_LENGTH, deltaOutput);
-    debug_output[0] = 2;
-    zigzagEncoding(deltaOutput, DATA_LENGTH, zigzagOutput);
-    debug_output[0] = 3;
-    bitPacking(zigzagOutput, DATA_LENGTH, byte_output);
-    debug_output[0] = 10;
+    static short deltaZigzagOutput[DATA_LENGTH][DIMENSION_NUM];
+    deltaZigzagEncoding(samples1, DATA_LENGTH, deltaZigzagOutput);
+    bitPacking(deltaZigzagOutput, DATA_LENGTH, byte_output);
     // static int bitPackingOutput[64];
     // bitPacking(zigzagOutput, 64, output);
     

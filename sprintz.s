@@ -1,76 +1,65 @@
 	.file	"sprintz.c"
 	.option nopic
-	.attribute arch, "rv32i2p1"
+	.attribute arch, "rv32i2p1_b1p0_zba1p0_zbb1p0_zbs1p0"
 	.attribute unaligned_access, 0
 	.attribute stack_align, 16
 	.text
 	.align	2
-	.globl	deltaEncoding
-	.type	deltaEncoding, @function
-deltaEncoding:
+	.globl	deltaZigzagEncoding
+	.type	deltaZigzagEncoding, @function
+deltaZigzagEncoding:
 	lh	a5,0(a0)
+	li	a3,1
+	srai	a4,a5,15
+	slli	a5,a5,1
+	xor	a5,a4,a5
 	sh	a5,0(a2)
-	lh	a4,2(a0)
-	li	a5,1
-	sh	a4,2(a2)
-	lh	a4,4(a0)
-	sh	a4,4(a2)
-	ble	a1,a5,.L1
-	slli	a5,a1,1
-	add	a3,a5,a1
-	slli	a3,a3,1
-	add	a3,a2,a3
+	lh	a5,2(a0)
+	srai	a4,a5,15
+	slli	a5,a5,1
+	xor	a5,a4,a5
+	sh	a5,2(a2)
+	lh	a5,4(a0)
+	slli	a4,a5,1
+	srai	a5,a5,15
+	xor	a5,a4,a5
+	sh	a5,4(a2)
+	ble	a1,a3,.L1
+	sh1add	a1,a1,a1
+	addi	a5,a0,-6
 	addi	a2,a2,6
+	sh1add	a3,a1,a5
 .L3:
 	lhu	a4,0(a0)
 	lhu	a5,6(a0)
-	addi	a2,a2,6
 	addi	a0,a0,6
+	addi	a2,a2,6
 	sub	a5,a5,a4
+	sext.h	a5,a5
+	slli	a4,a5,1
+	srai	a5,a5,15
+	xor	a5,a4,a5
 	sh	a5,-6(a2)
 	lhu	a4,-4(a0)
 	lhu	a5,2(a0)
 	sub	a5,a5,a4
+	sext.h	a5,a5
+	slli	a4,a5,1
+	srai	a5,a5,15
+	xor	a5,a4,a5
 	sh	a5,-4(a2)
-	lhu	a5,4(a0)
 	lhu	a4,-2(a0)
+	lhu	a5,4(a0)
 	sub	a5,a5,a4
+	sext.h	a5,a5
+	slli	a4,a5,1
+	srai	a5,a5,15
+	xor	a5,a4,a5
 	sh	a5,-2(a2)
-	bne	a3,a2,.L3
+	bne	a3,a0,.L3
 .L1:
 	ret
-	.size	deltaEncoding, .-deltaEncoding
-	.align	2
-	.globl	zigzagEncoding
-	.type	zigzagEncoding, @function
-zigzagEncoding:
-	ble	a1,zero,.L6
-	slli	a5,a1,1
-	add	a5,a5,a1
-	slli	a5,a5,1
-	add	a3,a0,a5
-.L8:
-	lh	a5,0(a0)
-	addi	a0,a0,6
-	addi	a2,a2,6
-	slli	a4,a5,1
-	srai	a5,a5,15
-	xor	a5,a4,a5
-	sh	a5,-6(a2)
-	lh	a5,-4(a0)
-	slli	a4,a5,1
-	srai	a5,a5,15
-	xor	a5,a4,a5
-	sh	a5,-4(a2)
-	lh	a5,-2(a0)
-	slli	a4,a5,1
-	srai	a5,a5,15
-	xor	a5,a4,a5
-	sh	a5,-2(a2)
-	bne	a0,a3,.L8
-.L6:
-	ret
-	.size	zigzagEncoding, .-zigzagEncoding
+	.size	deltaZigzagEncoding, .-deltaZigzagEncoding
 	.align	2
 	.globl	getBitLength
 	.type	getBitLength, @function
@@ -144,61 +133,25 @@ getBitLength:
 	sh	a6,8(sp)
 	addi	a0,a1,6
 	addi	a2,sp,8
-.L11:
+.L7:
 	lh	a4,0(a2)
-	ble	a4,zero,.L15
+	ble	a4,zero,.L11
 	lhu	a5,0(a1)
 	addi	a5,a5,1
-.L12:
+.L8:
 	srai	a4,a4,1
 	mv	a3,a5
 	addi	a5,a5,1
-	bne	a4,zero,.L12
+	bne	a4,zero,.L8
 	sh	a3,0(a1)
 	sh	zero,0(a2)
-.L15:
+.L11:
 	addi	a1,a1,2
 	addi	a2,a2,2
-	bne	a1,a0,.L11
+	bne	a1,a0,.L7
 	addi	sp,sp,16
 	jr	ra
 	.size	getBitLength, .-getBitLength
-	.align	2
-	.globl	bitWrite
-	.type	bitWrite, @function
-bitWrite:
-	ble	a3,zero,.L18
-	addi	a1,a1,-1
-	add	a1,a1,a3
-	li	t3,7
-	addi	a3,a3,-1
-	li	t1,1
-	li	a7,-1
-.L21:
-	sub	a5,a1,a3
-	srai	a6,a5,31
-	andi	a4,a6,7
-	srli	a6,a6,29
-	add	a4,a4,a5
-	add	a5,a5,a6
-	andi	a5,a5,7
-	sub	a5,a5,a6
-	sra	a6,a2,a3
-	srai	a4,a4,3
-	sub	a5,t3,a5
-	andi	a6,a6,1
-	add	a4,a0,a4
-	sll	a5,t1,a5
-	addi	a3,a3,-1
-	beq	a6,zero,.L20
-	lbu	a6,0(a4)
-	or	a5,a5,a6
-	sb	a5,0(a4)
-.L20:
-	bne	a3,a7,.L21
-.L18:
-	ret
-	.size	bitWrite, .-bitWrite
 	.align	2
 	.globl	getRowBytes
 	.type	getRowBytes, @function
@@ -219,86 +172,118 @@ getRowBytes:
 	.globl	rowPacking
 	.type	rowPacking, @function
 rowPacking:
-	lh	a6,0(a1)
-	lh	a4,2(a1)
+	lh	a4,0(a1)
+	lh	a3,2(a1)
 	lh	a5,4(a1)
 	addi	sp,sp,-16
-	add	a4,a4,a6
-	add	a5,a5,a4
-	addi	a5,a5,7
-	sw	s1,8(sp)
-	srai	s1,a5,31
-	andi	s1,s1,7
-	add	s1,s1,a5
-	sw	s0,12(sp)
-	sw	s2,4(sp)
-	mv	s0,a1
-	srai	s1,s1,3
-	addi	s2,a0,48
-	addi	a1,a1,6
-	li	t5,7
-	li	t4,1
-	li	t3,-1
-.L28:
-	mv	t6,s0
-	mv	t2,a0
-	li	t0,0
-.L34:
-	mv	a5,a6
-	ble	a6,zero,.L29
-	lh	t1,0(t2)
-	add	a7,t0,a6
-	addi	a7,a7,-1
-	addi	a6,a6,-1
-.L31:
-	sub	a5,a7,a6
-	srai	a3,a5,31
-	andi	a4,a3,7
-	srli	a3,a3,29
-	add	a4,a4,a5
+	add	a3,a3,a4
 	add	a5,a5,a3
+	addi	a5,a5,7
+	srai	a7,a5,31
+	andi	a7,a7,7
+	add	a7,a7,a5
+	sw	s0,12(sp)
+	srai	a7,a7,3
+	addi	t1,a0,48
+	li	a6,-1
+	li	a3,8
+	j	.L23
+.L25:
+	addi	a4,a4,-8
+	lbu	t5,1(a2)
+	sub	t4,a3,a4
+	sll	t4,a5,t4
+	sra	a5,a5,a4
+	or	a4,t4,t5
+	or	a5,t3,a5
+	sb	a4,1(a2)
+.L17:
+	sb	a5,0(a2)
+	lh	t5,0(a1)
+	lh	a4,2(a1)
+	lhu	s0,2(a0)
+	andi	t3,t5,7
+	srai	t4,t5,3
+	add	t0,a2,t4
+	add	t2,a4,t3
+	sll	a5,a6,a4
+	lbu	t6,0(t0)
+	sub	t3,a3,t3
+	andn	a5,s0,a5
+	ble	t2,a3,.L18
+	sub	a4,a4,t3
+	sra	t3,a5,a4
+	or	t6,t6,t3
+	add	t4,a2,t4
+	sb	t6,0(t0)
+	lbu	t3,1(t4)
+	sub	a4,a3,a4
+	sll	a5,a5,a4
+	or	a5,a5,t3
+	sb	a5,1(t4)
+.L19:
+	lh	a5,2(a1)
+	lh	t3,4(a1)
+	lhu	t2,4(a0)
+	add	a5,a5,t5
+	srai	t4,a5,3
 	andi	a5,a5,7
-	sub	a5,a5,a3
-	sra	a3,t1,a6
-	srai	a4,a4,3
-	sub	a5,t5,a5
-	andi	a3,a3,1
-	add	a4,a2,a4
-	sll	a5,t4,a5
-	addi	a6,a6,-1
-	beq	a3,zero,.L30
-	lbu	a3,0(a4)
-	or	a5,a5,a3
-	sb	a5,0(a4)
-.L30:
-	bne	a6,t3,.L31
-	lh	a5,0(t6)
-.L29:
-	addi	t6,t6,2
-	beq	t6,a1,.L40
-	lh	a6,0(t6)
-	addi	t2,t2,2
-	add	t0,t0,a5
-	j	.L34
-.L40:
+	add	t6,a2,t4
+	add	t0,t3,a5
+	sll	a4,a6,t3
+	lbu	t5,0(t6)
+	sub	a5,a3,a5
+	andn	a4,t2,a4
+	ble	t0,a3,.L20
+	sub	t3,t3,a5
+	sra	a5,a4,t3
+	or	t5,t5,a5
+	add	t4,a2,t4
+	sb	t5,0(t6)
+	lbu	a5,1(t4)
+	sub	t3,a3,t3
+	sll	a4,a4,t3
+	or	a4,a4,a5
+	sb	a4,1(t4)
 	addi	a0,a0,6
-	beq	s2,a0,.L27
-	lh	a6,0(s0)
-	add	a2,a2,s1
-	j	.L28
-.L27:
+	beq	t1,a0,.L15
+.L26:
+	lh	a4,0(a1)
+	add	a2,a2,a7
+.L23:
+	lhu	t4,0(a0)
+	sll	a5,a6,a4
+	lbu	t3,0(a2)
+	andn	a5,t4,a5
+	bgt	a4,a3,.L25
+	sub	a4,a3,a4
+	sll	a5,a5,a4
+	or	a5,t3,a5
+	j	.L17
+.L20:
+	sub	a5,a5,t3
+	sll	a4,a4,a5
+	or	t5,t5,a4
+	sb	t5,0(t6)
+	addi	a0,a0,6
+	bne	t1,a0,.L26
+.L15:
 	lw	s0,12(sp)
-	lw	s1,8(sp)
-	lw	s2,4(sp)
 	addi	sp,sp,16
 	jr	ra
+.L18:
+	sub	t3,t3,a4
+	sll	a5,a5,t3
+	or	t6,t6,a5
+	sb	t6,0(t0)
+	j	.L19
 	.size	rowPacking, .-rowPacking
 	.align	2
 	.globl	bitPacking
 	.type	bitPacking, @function
 bitPacking:
 	li	a5,7
-	ble	a1,a5,.L51
+	ble	a1,a5,.L37
 	addi	sp,sp,-112
 	sw	s2,96(sp)
 	li	s2,4096
@@ -319,7 +304,7 @@ bitPacking:
 	li	s5,0
 	li	s3,0
 	addi	s4,sp,14
-.L43:
+.L29:
 	lh	a7,6(s0)
 	lh	a6,0(s0)
 	lh	s7,12(s0)
@@ -396,22 +381,21 @@ bitPacking:
 	sh	a2,62(sp)
 	addi	a3,sp,8
 	mv	a1,sp
-.L48:
+.L34:
 	lh	a4,0(a3)
-	ble	a4,zero,.L47
+	ble	a4,zero,.L33
 	lh	a5,0(a1)
-.L44:
+.L30:
 	addi	a5,a5,1
-	slli	a5,a5,16
 	srai	a4,a4,1
-	srai	a5,a5,16
-	bne	a4,zero,.L44
+	sext.h	a5,a5
+	bne	a4,zero,.L30
 	sh	a5,0(a1)
 	sh	zero,0(a3)
-.L47:
+.L33:
 	addi	a3,a3,2
 	addi	a1,a1,2
-	bne	s4,a3,.L48
+	bne	s4,a3,.L34
 	lh	s9,2(sp)
 	lh	s7,4(sp)
 	lh	s8,0(sp)
@@ -422,7 +406,7 @@ bitPacking:
 	or	a5,a5,a4
 	slli	a4,s8,12
 	or	a5,a5,a4
-	srai	a3,a5,8
+	srli	a3,a5,8
 	add	a4,s6,s3
 	addi	a2,s3,2
 	add	s8,s8,s9
@@ -442,7 +426,7 @@ bitPacking:
 	addi	s5,s5,1
 	addi	s0,s0,48
 	add	s3,s3,a5
-	blt	s5,s1,.L43
+	bgt	s1,s5,.L29
 	lw	ra,108(sp)
 	lw	s0,104(sp)
 	lw	s1,100(sp)
@@ -456,7 +440,7 @@ bitPacking:
 	lw	s9,68(sp)
 	addi	sp,sp,112
 	jr	ra
-.L51:
+.L37:
 	ret
 	.size	bitPacking, .-bitPacking
 	.section	.text.startup,"ax",@progbits
@@ -465,87 +449,52 @@ bitPacking:
 	.type	main, @function
 main:
 	addi	sp,sp,-16
+	li	a2,64
+	li	a1,0
+	li	a0,500
 	sw	ra,12(sp)
-	li	a5,500
-	li	a4,564
-.L55:
-	sb	zero,0(a5)
-	addi	a5,a5,1
-	bne	a5,a4,.L55
-	li	a3,131072
-	li	a2,1
-	li	a0,-1
-	li	a1,-65536
-	li	a4,65536
-	lui	a5,%hi(.LANCHOR0)
-	li	t3,65536
-	li	t1,131072
-	li	t6,131072
-	addi	a5,a5,%lo(.LANCHOR0)
-	mv	a6,a4
-	li	a7,2
-	add	a4,a4,a2
-	add	t0,a3,a0
-	mv	t2,a1
-	addi	t3,t3,123
-	add	a1,a1,a2
-	addi	t1,t1,-3
-	addi	t6,t6,246
-	sw	t3,0(a5)
-	sw	t1,48(a5)
-	sw	a2,8(a5)
-	add	t1,a3,a2
-	sw	a2,16(a5)
-	sw	a2,20(a5)
-	sw	a2,56(a5)
-	sw	a2,72(a5)
-	sw	a1,32(a5)
-	sw	a1,44(a5)
-	sw	a0,76(a5)
-	sw	a0,84(a5)
-	sw	a0,88(a5)
-	add	t4,a6,a7
-	add	t3,a3,a7
-	sw	zero,4(a5)
-	sw	zero,64(a5)
-	sw	zero,100(a5)
-	sw	t2,60(a5)
-	sw	t6,96(a5)
-	sw	a6,12(a5)
-	sw	a6,24(a5)
-	sw	a6,28(a5)
-	sw	a6,52(a5)
-	sw	a6,68(a5)
-	sw	a4,36(a5)
-	sw	a4,40(a5)
-	sw	a3,108(a5)
-	sw	a3,120(a5)
-	sw	a3,124(a5)
-	sw	t0,80(a5)
-	sw	t0,92(a5)
-	sw	a7,104(a5)
-	sw	a7,112(a5)
-	sw	a7,116(a5)
-	addi	t5,a3,5
-	addi	a0,a5,96
+	call	memset
+	li	a3,2
+	li	t1,65536
+	li	a7,131072
+	lui	a0,%hi(.LANCHOR0)
+	li	t4,131072
+	li	t3,131072
+	addi	a0,a0,%lo(.LANCHOR0)
+	mv	a4,a7
+	addi	a5,t1,1
+	addi	a6,a7,1
+	mv	t5,t1
+	add	a7,a7,a3
+	add	t1,t1,a3
+	addi	t4,t4,246
+	addi	t3,t3,5
 	li	a2,500
 	li	a1,16
-	sw	t4,128(a5)
-	sw	t4,140(a5)
-	sw	a3,148(a5)
-	sw	a7,152(a5)
-	sw	a6,156(a5)
-	sw	zero,160(a5)
-	sw	a3,164(a5)
-	sw	a7,168(a5)
-	sw	a4,172(a5)
-	sw	a4,180(a5)
-	sw	a4,184(a5)
-	sw	t5,144(a5)
-	sw	t3,132(a5)
-	sw	t3,136(a5)
-	sw	t1,176(a5)
-	sw	t1,188(a5)
+	sw	zero,4(a0)
+	sw	zero,64(a0)
+	sw	t4,0(a0)
+	sw	t3,48(a0)
+	sw	t5,60(a0)
+	sw	a3,8(a0)
+	sw	a3,16(a0)
+	sw	a3,20(a0)
+	sw	a3,56(a0)
+	sw	a3,72(a0)
+	sw	a4,12(a0)
+	sw	a4,24(a0)
+	sw	a4,28(a0)
+	sw	a4,52(a0)
+	sw	a4,68(a0)
+	sw	t1,32(a0)
+	sw	t1,44(a0)
+	sw	a7,36(a0)
+	sw	a7,40(a0)
+	sw	a5,76(a0)
+	sw	a5,84(a0)
+	sw	a5,88(a0)
+	sw	a6,80(a0)
+	sw	a6,92(a0)
 	call	bitPacking
 	lw	ra,12(sp)
 	li	a0,0
@@ -555,13 +504,9 @@ main:
 	.bss
 	.align	2
 	.set	.LANCHOR0,. + 0
-	.type	deltaOutput.1, @object
-	.size	deltaOutput.1, 96
-deltaOutput.1:
-	.zero	96
-	.type	zigzagOutput.0, @object
-	.size	zigzagOutput.0, 96
-zigzagOutput.0:
+	.type	deltaZigzagOutput.0, @object
+	.size	deltaZigzagOutput.0, 96
+deltaZigzagOutput.0:
 	.zero	96
 	.ident	"GCC: (g6afcc4f6d) 16.1.0"
 	.section	.note.GNU-stack,"",@progbits
