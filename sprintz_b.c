@@ -24,10 +24,7 @@ void getBitLength(const short input[8][DIMENSION_NUM], short output[DIMENSION_NU
         }
     }
     for (int i = 0; i < DIMENSION_NUM; i++){
-        while (results[i] > 0){
-            output[i]++;
-            results[i] >>= 1;
-        }
+        output[i] = __builtin_clz(results[i]);
     }
 }
 
