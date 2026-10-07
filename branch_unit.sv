@@ -9,17 +9,22 @@ module branch_unit import constants::*; (
     output logic [31:0] branch_target
 );
 
+    logic eq, lt, ltu;
+    assign eq = (rs1_data == rs2_data);
+    assign lt = ($signed(rs1_data) < $signed(rs2_data));
+    assign ltu = (rs1_data < rs2_data);
+
     always_comb begin
         take_branch = 1'b0;
         branch_target = pc + imm;
         case (branch_type)
             BRANCH_NONE: ;
-            BRANCH_BEQ: take_branch = (rs1_data == rs2_data);
-            BRANCH_BNE: take_branch = (rs1_data != rs2_data);
-            BRANCH_BLT: take_branch = ($signed(rs1_data) < $signed(rs2_data));
-            BRANCH_BGE: take_branch = ($signed(rs1_data) >= $signed(rs2_data));
-            BRANCH_BLTU: take_branch = (rs1_data < rs2_data);
-            BRANCH_BGEU: take_branch = (rs1_data >= rs2_data);
+            BRANCH_BEQ: take_branch = eq;
+            BRANCH_BNE: take_branch = !eq;
+            BRANCH_BLT: take_branch = lt;
+            BRANCH_BGE: take_branch = !lt;
+            BRANCH_BLTU: take_branch = ltu;
+            BRANCH_BGEU: take_branch = !ltu;
             BRANCH_JAL: take_branch = 1'b1;
             BRANCH_JALR: begin
                 take_branch = 1'b1;
