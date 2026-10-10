@@ -1,8 +1,8 @@
 module core import constants::*; (
     input logic clk,
-    input logic rst
+    input logic rst,
+    output logic led
 );
-
 
     // #region IF
     logic stall_pc;
@@ -25,6 +25,7 @@ module core import constants::*; (
 
     instruction_fetch if_module(
         .pc(if_pc),
+        .clk(clk),
         .pc_plus_4(if_pc_plus_4),
         .instruction(if_instruction)
     );
@@ -100,6 +101,9 @@ module core import constants::*; (
     logic [4:0] wb_rd;
     logic [31:0] wb_write_data;
 
+    logic [23:0] counter;
+    logic [31:0] debug;
+    
     register_file reg_file(
         .clk(clk),
         .rs1(id_rs1),
@@ -108,16 +112,23 @@ module core import constants::*; (
         .rd(wb_rd),
         .write_data(wb_write_data),
         .rs1_data(id_rs1_data),
-        .rs2_data(id_rs2_data)
+        .rs2_data(id_rs2_data),
+        .debug(debug)
     );
+    
+    assign led = debug[10];
 
     load_type_enum ex_load_type;
     logic [4:0] ex_rd;
+    load_type_enum mem_load_type;
+    logic [4:0] mem_rd;
     logic hazard_flush_id_ex, flush_id_ex;
 
     hazard_unit hazard(
         .ex_load_type(ex_load_type),
         .ex_rd(ex_rd),
+        .mem_load_type(mem_load_type),
+        .mem_rd(mem_rd),
         .id_rs1(id_rs1),
         .id_rs2(id_rs2),
         .stall_pc(stall_pc),
@@ -187,7 +198,6 @@ module core import constants::*; (
 
     // #region EX
 
-    logic [4:0] mem_rd;
     logic mem_reg_write;
 
     forward_type_enum ex_forward1;
@@ -266,7 +276,6 @@ module core import constants::*; (
     logic [31:0] mem_imm;
 
     writeback_type_enum mem_writeback_type;
-    load_type_enum mem_load_type;
     store_type_enum mem_store_type;
 
     ex_mem_reg ex_mem_register(
