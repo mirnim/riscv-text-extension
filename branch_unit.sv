@@ -9,29 +9,18 @@ module branch_unit import constants::*; (
     output logic [31:0] branch_target
 );
 
-    logic eq, lt, ltu;
-    assign eq = (rs1_data == rs2_data);
-    assign lt = ($signed(rs1_data) < $signed(rs2_data));
-    assign ltu = (rs1_data < rs2_data);
+    logic is_cond   =  branch_type[3];
+    logic is_jump   = !is_cond & branch_type[0];
+    logic is_jalr   = !is_cond & branch_type[1];
+    logic use_lt    =  branch_type[2];    // BLT/BGE/BLTU/BGEU
+    logic is_signed = !branch_type[1];    // BLT/BGE
+    logic invert    =  branch_type[0];    // BNE/BGE/BGEU
 
-    always_comb begin
-        take_branch = 1'b0;
-        branch_target = pc + imm;
-        case (branch_type)
-            BRANCH_NONE: ;
-            BRANCH_BEQ: take_branch = eq;
-            BRANCH_BNE: take_branch = !eq;
-            BRANCH_BLT: take_branch = lt;
-            BRANCH_BGE: take_branch = !lt;
-            BRANCH_BLTU: take_branch = ltu;
-            BRANCH_BGEU: take_branch = !ltu;
-            BRANCH_JAL: take_branch = 1'b1;
-            BRANCH_JALR: begin
-                take_branch = 1'b1;
-                branch_target = (rs1_data + imm) & 32'hFFFFFFFE;
-            end
-            default: ;
-        endcase
-    end
+    logic eq = (rs1_data == rs2_data);
+    logic lt = {rs1_data[31] ^ is_signed, rs1_data[30:0]}
+            < {rs2_data[31] ^ is_signed, rs2_data[30:0]};
+
+    assign take_branch   = is_jump | (is_cond & ((use_lt ? lt : eq) ^ invert));
+    assign branch_target = is_jalr ? (rs1_data + imm) & 32'hFFFFFFFE : pc + imm;
 
 endmodule

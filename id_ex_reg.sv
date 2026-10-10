@@ -46,48 +46,30 @@ module id_ex_reg import constants::*; (
     output alu_op_enum ex_alu_op
 );
 
-    always_ff @(posedge clk) begin
+   always_ff @(posedge clk) begin
+        ex_pc             <= id_pc;
+        ex_pc_plus_4      <= id_pc_plus_4;
+        ex_rs1_data       <= id_rs1_data;
+        ex_rs2_data       <= id_rs2_data;
+        ex_imm            <= id_imm;
+        ex_rd             <= id_rd;
+        ex_rs1            <= id_rs1;
+        ex_rs2            <= id_rs2;
+        ex_writeback_type <= id_writeback_type;
+        ex_alu_source1    <= id_alu_source1;
+        ex_alu_source2    <= id_alu_source2;
+        ex_alu_op         <= id_alu_op;
+
         if (rst || flush) begin
-            ex_pc             <= 32'b0;
-            ex_pc_plus_4      <= 32'b0;
-            ex_rs1_data       <= 32'b0;
-            ex_rs2_data       <= 32'b0;
-            ex_imm            <= 32'b0;
-
-            ex_rd             <= 5'b0;
-            ex_rs1            <= 5'b0;
-            ex_rs2            <= 5'b0;
-
-            ex_reg_write      <= 1'b0;
-
-            ex_load_type      <= LOAD_NONE;
-            ex_store_type     <= STORE_NONE;
-            ex_writeback_type <= WRITEBACK_NONE;
-            ex_branch_type    <= BRANCH_NONE;
-            ex_alu_source1     <= INPUT1_REG;
-            ex_alu_source2     <= INPUT2_REG;
-            ex_alu_op         <= ALU_ADD;
-        end
-        else begin
-            ex_pc             <= id_pc;
-            ex_pc_plus_4      <= id_pc_plus_4;
-            ex_rs1_data       <= id_rs1_data;
-            ex_rs2_data       <= id_rs2_data;
-            ex_imm            <= id_imm;
-
-            ex_rd             <= id_rd;
-            ex_rs1            <= id_rs1;
-            ex_rs2            <= id_rs2;
-
-            ex_reg_write      <= id_reg_write;
-
-            ex_load_type      <= id_load_type;
-            ex_store_type     <= id_store_type;
-            ex_writeback_type <= id_writeback_type;
-            ex_branch_type    <= id_branch_type;
-            ex_alu_source1     <= id_alu_source1;
-            ex_alu_source2     <= id_alu_source2;
-            ex_alu_op         <= id_alu_op;
+            ex_reg_write   <= 1'b0;
+            ex_load_type   <= LOAD_NONE;
+            ex_store_type  <= STORE_NONE;
+            ex_branch_type <= BRANCH_NONE;
+        end else begin
+            ex_reg_write   <= id_reg_write;
+            ex_load_type   <= id_load_type;
+            ex_store_type  <= id_store_type;
+            ex_branch_type <= id_branch_type;
         end
     end
 endmodule

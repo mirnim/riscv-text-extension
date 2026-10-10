@@ -34,17 +34,17 @@ package constants;
     } store_type_enum;
 
     typedef enum logic [3:0] {
-        BRANCH_NONE,
-        BRANCH_BEQ,
-        BRANCH_BNE,
-        BRANCH_BLT,
-        BRANCH_BGE,
-        BRANCH_BLTU,
-        BRANCH_BGEU,
-        BRANCH_JAL,
-        BRANCH_JALR
+        BRANCH_NONE = 4'b0000,
+        BRANCH_JAL  = 4'b0001,
+        BRANCH_JALR = 4'b0011,
+        BRANCH_BEQ  = 4'b1000,
+        BRANCH_BNE  = 4'b1001,
+        BRANCH_BLT  = 4'b1100,
+        BRANCH_BGE  = 4'b1101,
+        BRANCH_BLTU = 4'b1110,
+        BRANCH_BGEU = 4'b1111
     } branch_type_enum;
-
+    
     typedef enum logic [0:0] {
         INPUT1_REG,
         INPUT1_PC
@@ -68,20 +68,20 @@ package constants;
         ALU_SLT, //Set less than (1 if A<B else 0)
         ALU_SLTU, //SLT but with unsigned
         //ZBA extension
-        ALU_SH1ADD,
-        ALU_SH2ADD,
-        ALU_SH3ADD,
+        // ALU_SH1ADD,
+        // ALU_SH2ADD,
+        // ALU_SH3ADD,
         //ZBB extension
-        ALU_ANDN,
-        ALU_ORN,
-        ALU_XNOR,
+        // ALU_ANDN,
+        // ALU_ORN,
+        // ALU_XNOR,
         ALU_CLZ,
-        ALU_CTZ,
-        ALU_CPOP,
-        ALU_MAX,
-        ALU_MAXU,
-        ALU_MIN,
-        ALU_MINU,
+        // ALU_CTZ,
+        // ALU_CPOP,
+        // ALU_MAX,
+        // ALU_MAXU,
+        // ALU_MIN,
+        // ALU_MINU,
         // ALU_SEXT_B,
         // ALU_SEXT_H,
         // ALU_ZEXT_H,
@@ -89,16 +89,16 @@ package constants;
         // ALU_ROR,
         // ALU_RORI,
         ALU_ORC_B,
-        ALU_REV8,
+        // ALU_REV8,
         //ZBS extension
-        ALU_BCLR,
-        ALU_BCLRI,
-        ALU_BEXT,
-        ALU_BEXTI,
-        ALU_BINV,
-        ALU_BINVI,
-        ALU_BSET,
-        ALU_BSETI
+        // ALU_BCLR,
+        // ALU_BCLRI,
+        // ALU_BEXT,
+        // ALU_BEXTI,
+        // ALU_BINV,
+        // ALU_BINVI,
+        // ALU_BSET,
+        // ALU_BSETI
     } alu_op_enum;
 
     typedef enum logic [2:0] {
