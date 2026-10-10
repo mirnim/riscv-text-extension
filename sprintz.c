@@ -54,11 +54,10 @@ int getRowBytes(short bit_lengths[DIMENSION_NUM]) {
 
     int total_bits = 0;
 
-    for (int i = 0; i < DIMENSION_NUM; i++)
-        total_bits += bit_lengths[i];
+    for (int i = 0; i < DIMENSION_NUM; i++) total_bits += bit_lengths[i];
 
     return (total_bits + 7)/8;
-}
+} 
 
 void rowPacking(short input[][DIMENSION_NUM], short bit_lengths[DIMENSION_NUM], byte output[]) {
     int row_bytes = getRowBytes(bit_lengths);
