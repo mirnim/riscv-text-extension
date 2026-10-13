@@ -1,7 +1,6 @@
 module core import constants::*; (
     input logic clk,
-    input logic rst,
-    output logic led
+    input logic rst
 );
 
     // #region IF
@@ -25,7 +24,6 @@ module core import constants::*; (
 
     instruction_fetch if_module(
         .pc(if_pc),
-        .clk(clk),
         .pc_plus_4(if_pc_plus_4),
         .instruction(if_instruction)
     );
@@ -101,9 +99,6 @@ module core import constants::*; (
     logic [4:0] wb_rd;
     logic [31:0] wb_write_data;
 
-    logic [23:0] counter;
-    logic [31:0] debug;
-    
     register_file reg_file(
         .clk(clk),
         .rs1(id_rs1),
@@ -112,11 +107,8 @@ module core import constants::*; (
         .rd(wb_rd),
         .write_data(wb_write_data),
         .rs1_data(id_rs1_data),
-        .rs2_data(id_rs2_data),
-        .debug(debug)
+        .rs2_data(id_rs2_data)
     );
-    
-    assign led = debug[10];
 
     load_type_enum ex_load_type;
     logic [4:0] ex_rd;

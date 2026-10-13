@@ -88,7 +88,7 @@ package constants;
         // ALU_ROL,
         // ALU_ROR,
         // ALU_RORI,
-        ALU_ORC_B,
+        ALU_ORC_B
         // ALU_REV8,
         //ZBS extension
         // ALU_BCLR,
