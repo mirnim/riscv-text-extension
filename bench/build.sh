@@ -4,6 +4,8 @@ CC=riscv64-unknown-elf-gcc
 COMMON="$EXTRA $EXTRA -O2 -mabi=ilp32 -mno-relax -g -ffunction-sections -fdata-sections -DNDEBUG -I."
 LINK="-nostartfiles -T linker.ld -Wl,--gc-sections -specs=nosys.specs"
 
+python3 gen_payload.py payload.json payload.h
+
 declare -A ARCH=( [base]=rv32i  [b]=rv32i_zba_zbb_zbs )   # or rv32i_zbb for a narrower B baseline
 
 for tag in base b; do
