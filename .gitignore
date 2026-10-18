@@ -2,4 +2,7 @@
 *.s
 *.elf
 *.bin
-*.hex
+*.hexbench/cJSON/
+bench/coreJSON/
+bench/jsmn/
+bench/build/

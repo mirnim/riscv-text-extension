@@ -1,0 +1,83 @@
+"""Estimate cycles on the riscv_cpu 5-stage pipeline from a QEMU exec trace.
+
+Usage: cycles.py ELF LOG ITERS NBYTES   (same arguments as analyze.py;
+       LOG may be "-" to stream the trace from stdin instead of a file)
+
+Timing model, taken from riscv_cpu's RTL:
+  * 1 cycle per instruction (no cache or memory stalls; all ALU ops 1 cycle,
+    including any B-extension ones).
+  * Branches/jumps resolve in EX and flush IF/ID + ID/EX: a taken branch, jal
+    or jalr costs 2 extra cycles. Not-taken branches cost nothing.
+  * Load-use (hazard_unit.sv): an instruction in ID stalls while a load whose
+    rd matches its raw rs1/rs2 *fields* is in EX or MEM, i.e. it can enter EX
+    no earlier than 3 cycles after the load did. The fields are compared for
+    every opcode, so I-type immediates can cause false stalls too.
+"""
+import re, sys, bisect, subprocess, collections
+
+elf, log, iters, nbytes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+
+syms = []
+for line in subprocess.check_output(
+        ["riscv64-unknown-elf-nm", "-n", "--defined-only", elf], text=True).splitlines():
+    a, t, n = line.split()[:3]
+    if t in "tTwW" and not n.startswith("$"):
+        syms.append((int(a, 16), n))
+addrs = [a for a, _ in syms]
+by_name = {n: a for a, n in syms}
+def func(pc): return syms[bisect.bisect_right(addrs, pc) - 1][1]
+
+OP_LOAD, OP_BRANCH, OP_JAL, OP_JALR = 0x03, 0x63, 0x6F, 0x67
+
+# pc -> (function, opcode, rd, rs1, rs2, is_control_transfer)
+decoded = {}
+rx_dis = re.compile(r"^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s")
+for line in subprocess.check_output(["riscv64-unknown-elf-objdump", "-d", elf], text=True).splitlines():
+    m = rx_dis.match(line)
+    if m:
+        pc, w = int(m.group(1), 16), int(m.group(2), 16)
+        op = w & 0x7F
+        decoded[pc] = (func(pc), op, (w >> 7) & 0x1F, (w >> 15) & 0x1F, (w >> 20) & 0x1F,
+                       op in (OP_BRANCH, OP_JAL, OP_JALR))
+
+rx = re.compile(r"Trace \d+: 0x[0-9a-f]+ \[[0-9a-f]+/([0-9a-f]+)/")
+begin, end = by_name["bench_begin"], by_name["bench_end"]
+
+t = -1                     # cycle in which the previous instruction entered EX
+ready = [0] * 32           # earliest EX cycle for a reader of each load rd
+prev_pc, prev_ctl = None, False
+total = n_branch_pen = n_load_pen = 0
+per_func = collections.Counter()
+active = False
+
+for line in (sys.stdin if log == "-" else open(log)):
+    m = rx.match(line)
+    if not m: continue
+    pc = int(m.group(1), 16)
+    if pc == begin: active = True
+    elif pc == end: active = False
+    if not active: continue
+    fn, op, rd, rs1, rs2, ctl = decoded[pc]
+    if fn == "bench_begin": continue
+
+    start = t + 1
+    if prev_ctl and pc != prev_pc + 4:          # taken branch / jump
+        start += 2
+        n_branch_pen += 2
+    need = max(ready[rs1], ready[rs2])
+    if need > start:
+        n_load_pen += need - start
+        start = need
+
+    per_func[fn] += start - t
+    t = start
+    total += 1
+    if op == OP_LOAD and rd != 0:
+        ready[rd] = t + 3
+    prev_pc, prev_ctl = pc, ctl
+
+cycles = t + 1
+print(f"{elf}: {cycles} cycles, {total} instrs, CPI {cycles/total:.3f}, {cycles/(iters*nbytes):.2f} cycles/byte")
+print(f"  taken-branch penalty {n_branch_pen:8d}   load-use stalls {n_load_pen:8d}")
+for n, c in per_func.most_common(12):
+    print(f"  {n:32s} {c:10d}  {100*c/cycles:5.1f}%")
