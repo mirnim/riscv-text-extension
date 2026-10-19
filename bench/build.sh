@@ -4,6 +4,13 @@ CC=riscv64-unknown-elf-gcc
 COMMON="$EXTRA $EXTRA -O2 -mabi=ilp32 -mno-relax -g -ffunction-sections -fdata-sections -DNDEBUG -I."
 LINK="-nostartfiles -T linker.ld -Wl,--gc-sections -specs=nosys.specs"
 
+# NEWLIB=<dir>: use an rv32i/ilp32 newlib bundle (include/ + lib/) with a toolchain that ships
+# without a C library, e.g. Ubuntu's gcc-riscv64-unknown-elf.
+if [ -n "$NEWLIB" ]; then
+  COMMON="$COMMON -isystem $NEWLIB/include"
+  LINK="$LINK -B$NEWLIB/lib/ -L$NEWLIB/lib"
+fi
+
 mkdir -p build
 python3 gen_payload.py payload.json payload.h
 
