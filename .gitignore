@@ -7,3 +7,5 @@ bench/cJSON/
 bench/coreJSON/
 bench/jsmn/
 bench/build/
+bench/picohttpparser/
+bench/libb64/

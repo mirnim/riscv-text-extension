@@ -1,11 +1,37 @@
 #!/bin/bash
+# Build the variants of one benchmark target into build/TARGET/VARIANT.elf.
+# Settings come from targets/TARGET/bench.conf (see README.md).
+#
+# Usage: [EXTRA=-D...] [NEWLIB=dir] ./build.sh TARGET [VARIANT...]
 set -e
-CC=riscv64-unknown-elf-gcc
-COMMON="$EXTRA $EXTRA -O2 -mabi=ilp32 -mno-relax -g -ffunction-sections -fdata-sections -DNDEBUG -I."
-LINK="-nostartfiles -T linker.ld -Wl,--gc-sections -specs=nosys.specs"
-
 cd "$(dirname "$0")"
-mkdir -p build
+
+TARGET=$1
+if [ -z "$TARGET" ] || [ ! -f "targets/$TARGET/bench.conf" ]; then
+  echo "usage: ./build.sh TARGET [VARIANT...]   targets: $(ls targets | tr '\n' ' ')" >&2
+  exit 1
+fi
+shift
+T=targets/$TARGET
+OUT=build/$TARGET
+
+# Defaults; bench.conf may override any of them.
+VARIANTS="base b simd"
+ARCH_base=rv32i
+ARCH_b=rv32i_zba_zbb_zbs     # or rv32i_zbb for a narrower B baseline
+ARCH_simd=rv32i
+SRC=                         # sources relative to $T, single-quoted so $V expands per variant
+PAYLOAD=payload.txt
+KEEP_NEWLINE=0               # 1: keep the payload's trailing newline
+CFLAGS=
+. "$T/bench.conf"
+[ $# -gt 0 ] && VARIANTS="$*"
+
+CC=riscv64-unknown-elf-gcc
+COMMON="$EXTRA -O2 -mabi=ilp32 -mno-relax -g -ffunction-sections -fdata-sections -DNDEBUG"
+LINK="-nostartfiles -T common/linker.ld -Wl,--gc-sections -specs=nosys.specs"
+
+mkdir -p "$OUT"
 
 # NEWLIB=<dir>: use an rv32i/ilp32 newlib bundle (include/ + lib/) with a toolchain that ships
 # without a C library, e.g. Ubuntu's gcc-riscv64-unknown-elf. If NEWLIB is unset and the
@@ -24,13 +50,16 @@ if [ -n "$NEWLIB" ]; then
   LINK="$LINK -B$NEWLIB/lib/ -L$NEWLIB/lib"
 fi
 
-python3 gen_payload.py payload.json payload.h
+KEEP=; [ "$KEEP_NEWLINE" = 1 ] && KEEP=--keep-newline
+python3 tools/gen_payload.py $KEEP "$T/$PAYLOAD" "$OUT/payload.h"
 
-declare -A ARCH=( [base]=rv32i  [b]=rv32i_zba_zbb_zbs  [simd]=rv32i )   # or rv32i_zbb for a narrower B baseline
-
-for tag in base b simd; do
-  A=${ARCH[$tag]}
-  $CC -march=$A $COMMON -DUSE_JSMN     -Ithird_party/jsmn     main.c crt0.S syscalls.c $LINK -o build/jsmn_$tag.elf
-  $CC -march=$A $COMMON -DUSE_COREJSON -Ithird_party/coreJSON main.c corejson_src/core_json_$tag.c crt0.S syscalls.c $LINK -o build/corejson_$tag.elf
+for V in $VARIANTS; do
+  arch=ARCH_$V
+  A=${!arch:-rv32i}
+  srcs=
+  for s in $(eval echo "$SRC"); do srcs="$srcs $T/$s"; done
+  $CC -march=$A $COMMON $CFLAGS -I"$OUT" -Icommon -I"$T/include" \
+      common/harness.c "$T/adapter.c" $srcs common/crt0.S common/syscalls.c $LINK -o "$OUT/$V.elf"
 done
-ls -l build/*.elf
+echo "$VARIANTS" > "$OUT/variants"
+ls -l "$OUT"/*.elf

@@ -1,0 +1,2 @@
+# payloads are benchmark input: keep their bytes (e.g. CRLF in HTTP requests) exactly as committed
+bench/targets/*/payload.* -text

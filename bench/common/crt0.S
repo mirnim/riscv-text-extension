@@ -15,6 +15,7 @@ _start:
     li   t1, 0x3333
     or   t1, t1, a0         # fail code
     sw   t1, 0(t0)
+    j    4f                 # don't fall into the pass write: QEMU would take whichever lands last
 3:  li   t1, 0x5555         # pass
     sw   t1, 0(t0)
 4:  j    4b
