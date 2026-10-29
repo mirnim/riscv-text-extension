@@ -73,10 +73,9 @@ typedef union
  * it, so the lowest flagged lane is always the first real hit.  That is all
  * firstByte() looks at.
  *
- * Words are only loaded from 4-byte-aligned addresses.  The aligned word that
- * holds buf[i] can reach up to 3 bytes before buf[0] or past buf[max - 1];
- * those lanes are ignored.  An aligned word never crosses a page or PMP
- * boundary, so these reads cannot fault.
+ * Words are loaded from 4-byte-aligned addresses only, and no load touches a
+ * byte outside buf[0..max): where an aligned word would straddle either end
+ * of the buffer, only its in-buffer bytes are read, one by one (loadBytes()).
  */
 #define W_ONES (0x01010101U)
 #define W_HIGHS (0x80808080U)
@@ -100,8 +99,8 @@ typedef union
 #define scalarLimit_(i, max, n) \
     ((((max) - (i)) > (n)) ? ((i) + (n)) : (max))
 
-/* p must be word aligned.  Saying so lets gcc emit one lw; otherwise
- * strict-align rv32 would copy the word bytewise. */
+/* p must be word aligned and p[0..3] inside the buffer.  Saying it is aligned
+ * lets gcc emit one lw; otherwise strict-align rv32 copies the word bytewise. */
 static inline uint32_t loadWord(const char *p)
 {
     uint32_t w;
@@ -116,21 +115,60 @@ static inline uint32_t wordOffset(const char *p)
     return (uint32_t)((uintptr_t)p & 3U);
 }
 
-/* buf[i..i+3] as a word, built from aligned loads.  Lanes at or past
- * buf[max] are undefined; the second word is only read if it holds a byte
- * below buf[max]. */
+/* q[0..n-1] as the low lanes of a word, other lanes 0; 1 <= n <= 3.  For the
+ * words that straddle an end of the buffer, whose other bytes must not be
+ * read. */
+static inline uint32_t loadBytes(const char *q,
+                                 size_t n)
+{
+    uint32_t w = (uint8_t)q[0];
+
+    if (n > 1U)
+    {
+        w |= (uint32_t)(uint8_t)q[1] << 8;
+
+        if (n > 2U)
+        {
+            w |= (uint32_t)(uint8_t)q[2] << 16;
+        }
+    }
+
+    return w;
+}
+
+/* True if the aligned word at a lies entirely inside [lo, hi). */
+#define wordInside_(a, lo, hi) \
+    (((uintptr_t)(a) >= (uintptr_t)(lo)) && (((uintptr_t)(hi) - (uintptr_t)(a)) >= 4U))
+
+/* buf[i..i+3] as a word, built from aligned loads; lanes at or past buf[max]
+ * are 0.  Requires i < max. */
 static inline uint32_t loadWordAt(const char *buf,
                                   size_t i,
                                   size_t max)
 {
     const char *p = &buf[i];
+    const char *end = &buf[max];
     uint32_t off = wordOffset(p);
     const char *a = &p[-(ptrdiff_t)off];
-    uint32_t w = loadWord(a) >> (8U * off);
+    size_t left = max - i;
+    uint32_t w = 0U;
 
-    if ((off != 0U) && (&a[4] < &buf[max]))
+    if (wordInside_(a, buf, end) && ((off == 0U) || wordInside_(&a[4], buf, end)))
     {
-        w |= loadWord(&a[4]) << (32U - (8U * off));
+        w = loadWord(a) >> (8U * off);
+
+        if (off != 0U)
+        {
+            w |= loadWord(&a[4]) << (32U - (8U * off));
+        }
+    }
+    else if (left >= 4U)
+    {
+        w = loadBytes(p, 3U) | ((uint32_t)(uint8_t)p[3] << 24);
+    }
+    else
+    {
+        w = loadBytes(p, left);
     }
 
     return w;
@@ -145,6 +183,19 @@ static inline size_t firstByte(uint32_t m)
     uint32_t n = m >> half;
 
     return (size_t)((half >> 3) + (uint32_t)((n & 0xFFU) == 0U));
+}
+
+/* First-exact: lanes that are not JSON whitespace (' ', '\t', '\n', '\r').
+ * Every carry or borrow below starts in a non-whitespace lane:
+ * > 0x20 or >= 0x80, < 0x09, 0x0B-0x0C and 0x0E-0x1F. */
+static inline uint32_t notSpaceMask(uint32_t x)
+{
+    uint32_t above = (x + W_SPLAT(0x7FU - 0x20U)) | x;
+    uint32_t below = x - W_SPLAT('\t');
+    uint32_t vtff = (x + W_SPLAT(0x80U - 0x0BU)) & ~(x + W_SPLAT(0x80U - 0x0DU));
+    uint32_t ctl = (x + W_SPLAT(0x80U - 0x0EU)) & ~(x + W_SPLAT(0x80U - 0x20U));
+
+    return (above | below | vtff | ctl) & W_HIGHS;
 }
 
 /* First-exact: '"', '\\', a control char (< 0x20) or a non-ASCII byte.
@@ -164,98 +215,63 @@ static inline uint32_t notDigitMask(uint32_t x)
 }
 
 /*
- * Index of the first lane flagged by MASK in buf[i..max), or max.  The first
- * word is the aligned one holding buf[i], shifted down so that lane 0 is
- * buf[i]; the zero lanes shifted in on top are cut off before the search.
+ * Index of the first lane flagged by MASK in buf[i..max), or max; requires
+ * i < max.
+ *
+ * The first word is the aligned one holding buf[i], shifted down so that
+ * lane 0 is buf[i]; the lanes shifted in on top are cut off before the
+ * search.  Whole words follow, then the 1-3 bytes left at the end, if any.
+ * A word that would straddle an end of the buffer is built from its
+ * in-buffer bytes only; its other lanes are 0, and a hit in a lane past the
+ * end means no hit.
+ *
+ * Always inlined: gcc would otherwise keep these out of line, and the call
+ * would cost plain strings a stack frame.
  */
-#define SWAR_FIND(name, MASK)                                       \
-    static inline size_t name(const char *buf,                      \
-                              size_t i,                             \
-                              size_t max)                           \
-    {                                                               \
-        const char *p = &buf[i];                                    \
-        const char *end = &buf[max];                                \
-        uint32_t sh = 8U * wordOffset(p);                           \
-        const char *a = &p[-(ptrdiff_t)(sh >> 3)];                  \
-        uint32_t m = MASK(loadWord(a) >> sh) & (0xFFFFFFFFU >> sh); \
-                                                                    \
-        if (m == 0U)                                                \
-        {                                                           \
-            /* Each word is loaded a step ahead of its mask, so the \
-             * load latency overlaps the loop branch. */            \
-            uint32_t w = 0U;                                        \
-                                                                    \
-            a = &a[4];                                              \
-            if (a >= end)                                           \
-            {                                                       \
-                return max;                                         \
-            }                                                       \
-            w = loadWord(a);                                        \
-            while ((m = MASK(w)) == 0U)                             \
-            {                                                       \
-                if (&a[4] >= end)                                   \
-                {                                                   \
-                    return max;                                     \
-                }                                                   \
-                w = loadWord(&a[4]);                                \
-                a = &a[4];                                          \
-            }                                                       \
-            p = a;                                                  \
-        }                                                           \
-                                                                    \
-        p = &p[firstByte(m)];                                       \
-        return (p < end) ? (size_t)(p - buf) : max;                 \
+#define SWAR_FIND(name, MASK)                                                  \
+    __attribute__((always_inline)) static inline size_t name(const char *buf,  \
+                                                             size_t i,         \
+                                                             size_t max)       \
+    {                                                                          \
+        const char *p = &buf[i];                                               \
+        const char *end = &buf[max];                                           \
+        uint32_t sh = 8U * wordOffset(p);                                      \
+        const char *a = &p[-(ptrdiff_t)(sh >> 3)];                             \
+        size_t n = 4U - (sh >> 3); /* bytes from p to the next word */         \
+        uint32_t x = wordInside_(a, buf, end) ?                                \
+                     (loadWord(a) >> sh) :                                     \
+                     loadBytes(p, (n < (max - i)) ? n : (max - i));            \
+        uint32_t m = MASK(x) & (0xFFFFFFFFU >> sh);                            \
+                                                                               \
+        if (m == 0U)                                                           \
+        {                                                                      \
+            do                                                                 \
+            {                                                                  \
+                a = &a[4];                                                     \
+                if (a >= end)                                                  \
+                {                                                              \
+                    return max;                                                \
+                }                                                              \
+                x = ((end - a) >= 4) ? loadWord(a) :                           \
+                    loadBytes(a, (size_t)(end - a));                           \
+                m = MASK(x);                                                   \
+            } while (m == 0U);                                                 \
+            p = a;                                                             \
+        }                                                                      \
+                                                                               \
+        p = &p[firstByte(m)];                                                  \
+        return (p < end) ? (size_t)(p - buf) : max;                            \
     }
 
+SWAR_FIND(findNotSpace, notSpaceMask)
 SWAR_FIND(findStringStop, stringStopMask)
 SWAR_FIND(findNotDigit, notDigitMask)
 
-/* Index of the first byte other than ' ' in buf[i..max), or max.  Like
- * SWAR_FIND, but on x ^ "    ", where a blank is a zero lane: whole words of
- * blanks need only a compare, and the zero lanes shifted in on top of the
- * first word already count as blanks. */
-static inline size_t findNotBlank(const char *buf,
-                                  size_t i,
-                                  size_t max)
-{
-    const char *p = &buf[i];
-    const char *end = &buf[max];
-    uint32_t sh = 8U * wordOffset(p);
-    const char *a = &p[-(ptrdiff_t)(sh >> 3)];
-    uint32_t y = (loadWord(a) ^ W_SPLAT(' ')) >> sh;
-
-    if (y == 0U)
-    {
-        /* As in SWAR_FIND, each word is loaded a step ahead. */
-        uint32_t w = 0U;
-
-        a = &a[4];
-        if (a >= end)
-        {
-            return max;
-        }
-        w = loadWord(a);
-        while ((y = w ^ W_SPLAT(' ')) == 0U)
-        {
-            if (&a[4] >= end)
-            {
-                return max;
-            }
-            w = loadWord(&a[4]);
-            a = &a[4];
-        }
-        p = a;
-    }
-
-    p = &p[firstByte(y)];
-    return (p < end) ? (size_t)(p - buf) : max;
-}
-
 /**
- * @brief Skip the rest of a long run of whitespace.
+ * @brief Skip the rest of a run of whitespace, 4 chars at a time.
  *
- * Runs of ' ' (indentation) are skipped 4 at a time; other whitespace is rare
- * enough to stay bytewise.  A leaf, so it needs no stack frame.
+ * A leaf, so it needs no stack frame, and the mask constants are only built
+ * for runs longer than one char.
  *
  * @param[in] buf  The buffer to parse.
  * @param[in] i  The index at which to begin.
@@ -267,19 +283,7 @@ __attribute__((noinline)) static size_t skipSpaceRun(const char *buf,
                                                      size_t i,
                                                      size_t max)
 {
-    while ((i < max) && isspace_(buf[i]))
-    {
-        if (buf[i] == ' ')
-        {
-            i = findNotBlank(buf, i, max);
-        }
-        else
-        {
-            i++;
-        }
-    }
-
-    return i;
+    return findNotSpace(buf, i, max);
 }
 
 /**
@@ -800,7 +804,7 @@ __attribute__((noinline)) static bool skipStringRest(const char *buf,
  * @return true if a valid string was present;
  * false otherwise.
  */
-static bool skipString(const char *buf,
+__attribute__((always_inline)) static inline bool skipString(const char *buf,
                        size_t *start,
                        size_t max)
 {

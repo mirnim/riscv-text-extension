@@ -13,6 +13,7 @@ For details, see http://sourceforge.net/projects/libb64
  * plain RV32IM ALU ops.  Lanes are little-endian (RISC-V): lane 0 is the
  * lowest address.  Words are only loaded from and stored to 4-byte-aligned
  * addresses; unaligned input is funnel-shifted out of two aligned words.
+ * No load touches a byte outside the input.
  */
 #define B64_ONES	0x01010101U
 #define B64_HIGHS	0x80808080U
@@ -23,6 +24,20 @@ static inline uint32_t b64_load_word(const char* p)
 {
 	uint32_t w;
 	__builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+	return w;
+}
+
+/* The aligned word at a, reading only its bytes at or after p (a <= p, and
+ * a + 4 inside the input).  The bytes before p, which may lie before the
+ * input, read as 0; the funnel shift drops them anyway. */
+static inline uint32_t b64_load_word_from(const char* a, const char* p)
+{
+	uint32_t w = 0;
+
+	if (a == p)
+		return b64_load_word(a);
+	for (; p < a + 4; p++)
+		w |= (uint32_t)(unsigned char)*p << (8 * (p - a));
 	return w;
 }
 
@@ -84,16 +99,20 @@ static inline uint32_t b64_encode_word(uint32_t v)
 	     + ((ge63 >> 6) | (ge63 >> 7));
 }
 
-/* Encode `rounds` times 12 bytes from in into 16 chars at out.  The aligned
- * word holding in[12 * rounds] must lie inside the input.  out_aligned is a
- * constant at each call site, so each gets a loop with only its own stores. */
+/* Encode `rounds` times 12 bytes from in into 16 chars at out.  Round k reads
+ * the 4 aligned words that start at the one holding in[12 * k], which must
+ * all lie inside the input.  out_aligned is a constant at each call site, so
+ * each gets a loop with only its own stores. */
 __attribute__((always_inline)) static inline void b64_encode_rounds_(const char* in, char* out,
 								 size_t rounds, const int out_aligned)
 {
 	uint32_t sh = 8 * (uint32_t)((uintptr_t)in & 3);
 	const char* a = in - (sh >> 3);
-	uint32_t w0 = b64_load_word(a);
+	uint32_t w0;
 
+	if (rounds == 0)
+		return;
+	w0 = b64_load_word_from(a, in);
 	for (; rounds != 0; rounds--)
 	{
 		uint32_t w1 = b64_load_word(a + 4);
@@ -211,11 +230,13 @@ size_t base64_encode_block(const void* plaintext_in, const size_t length_in, cha
 	case step_A:
 			/* Whole groups, 4 at a time: 12 bytes -> 16 chars, while no line
 			 * break is due within them.  Same output and stepcount as the
-			 * per-char code below, which handles the rest.  > 12 bytes per
-			 * round keeps the aligned words it loads inside the input. */
-			if (plaintextend - plainchar > 12)
+			 * per-char code below, which handles the rest.  Round k reads the
+			 * 16 bytes from the aligned word holding plainchar[12 * k], so it
+			 * needs 16 - (plainchar & 3) bytes left. */
+			if (plaintextend - plainchar >= 16)
 			{
-				size_t rounds = (size_t)(plaintextend - plainchar - 1) / 12;
+				size_t span = (size_t)(plaintextend - plainchar) + ((uintptr_t)plainchar & 3);
+				size_t rounds = (span - 16) / 12 + 1;
 
 				if (cpl != 0)
 				{

@@ -45,39 +45,16 @@ char that needs the original per-char handling (which is left unchanged).
 (inline asm: GCC 13 has no builtin) gives exact byte compares where that is
 shorter, `__builtin_bswap32` (`rev8`) splits base64 groups.
 
-- Loads are 4-byte aligned only. Unaligned data is shifted out of the aligned
-  word(s) that hold it. The aligned word holding the first/last byte can reach
-  up to 3 bytes outside the buffer; those lanes are ignored, and an aligned
-  word never crosses a page/PMP boundary.
+- Loads are 4-byte aligned only, and never touch a byte outside the input:
+  where an aligned word would straddle either end of the buffer, only its
+  in-buffer bytes are read, one by one. (picohttpparser's scanners don't know
+  where the buffer starts, so they do this for every unaligned scan start.)
 - Masks put 0x80 in each matching lane. Most are "first-exact": a borrow out of
   a matching lane may also flag lanes above it, never below, so the lowest
   flagged lane is always right.
-- Word mode only pays off past a few chars on rv32im (mask constants plus
-  finding the first flagged lane cost ~20 instructions), so each scanner was
-  tuned on both payloads: e.g. jsmn keeps primitives bytewise, coreJSON skips
-  runs of blanks with a plain word compare.
-
-## Adding a target
-
-1. Clone the library somewhere (`bench/<clone>/` is fine, add it to `.gitignore`).
-2. `mkdir -p targets/NAME/src targets/NAME/include`, copy its headers into `include/`
-   and its `.c` files into `src/` once per variant, as `<file>_base.c`, `<file>_b.c`, ...
-   Copy the LICENSE too.
-3. Write `targets/NAME/bench.conf`:
-   ```bash
-   SRC='src/foo_$V.c src/bar_$V.c'   # single quotes: $V is the variant
-   PAYLOAD=payload.txt
-   # optional: VARIANTS="base b", ARCH_b=rv32im_zbb, KEEP_NEWLINE=1, CFLAGS=-DFOO
-   ```
-4. Write `targets/NAME/adapter.c` with `int bench_run(const char *buf, size_t len)`
-   (return 1 on success), and optionally `int bench_check(void)` to verify the
-   result outside the timed region. `#include "bench.h"` gives `payload[]` and
-   `PAYLOAD_LEN`. The library must not use the heap.
-5. Add the payload file and run `./run_bench.sh NAME`.
-
-## Toolchain
-
-Needs `riscv64-unknown-elf-gcc`/`nm`/`objdump`, `qemu-system-riscv32` and `python3`.
-With Ubuntu's `gcc-riscv64-unknown-elf` (no C library), `build.sh` unpacks
-`third_party/rv32-newlib.tgz` into `build/` automatically, or set `NEWLIB=<dir>`.
-Different GCC versions give different counts: compare variants built by the same compiler.
+- Every scan loop is SWAR, including short ones (whitespace runs, numbers and
+  literals) where it costs more than the byte loop on rv32im, so a version with
+  custom instructions can replace the masks like for like. One deliberate
+  exception: inside a coreJSON string, after an escape or a non-ASCII char, up
+  to `STRING_PLAIN_RUN` (4) plain chars are checked bytewise, since text like
+  Korean has only short ASCII gaps between multibyte chars.

@@ -13,6 +13,7 @@ For details, see http://sourceforge.net/projects/libb64
  * plain RV32IM ALU ops.  Lanes are little-endian (RISC-V): lane 0 is the
  * lowest address.  Words are only loaded from 4-byte-aligned addresses;
  * unaligned input is funnel-shifted out of two aligned words.
+ * No load touches a byte outside the input.
  */
 #define B64_ONES	0x01010101U
 #define B64_HIGHS	0x80808080U
@@ -23,6 +24,20 @@ static inline uint32_t b64_load_word(const char* p)
 {
 	uint32_t w;
 	__builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+	return w;
+}
+
+/* The aligned word at a, reading only its bytes at or after p (a <= p, and
+ * a + 4 inside the input).  The bytes before p, which may lie before the
+ * input, read as 0; the funnel shift drops them anyway. */
+static inline uint32_t b64_load_word_from(const char* a, const char* p)
+{
+	uint32_t w = 0;
+
+	if (a == p)
+		return b64_load_word(a);
+	for (; p < a + 4; p++)
+		w |= (uint32_t)(unsigned char)*p << (8 * (p - a));
 	return w;
 }
 
@@ -80,8 +95,9 @@ static inline uint32_t b64_pack4(uint32_t v)
 }
 
 /* Decode 4 chars at a time from in while all of them are alphabet chars,
- * 3 bytes each to out; stops at the first word holding anything else.  > 4
- * chars left keeps both aligned words of each word inside the input.  Out of
+ * 3 bytes each to out; stops at the first word holding anything else.  Each
+ * word is funnel-shifted out of two aligned words, which must both lie
+ * inside the input.  Out of
  * line, so its mask constants do not compete for registers with the
  * per-char code.  Returns the number of chars consumed. */
 __attribute__((noinline)) static size_t b64_decode_words(const char* in, const char* end, char* out)
@@ -89,9 +105,12 @@ __attribute__((noinline)) static size_t b64_decode_words(const char* in, const c
 	const char* start = in;
 	uint32_t sh = 8 * (uint32_t)((uintptr_t)in & 3);
 	const char* a = in - (sh >> 3);
-	uint32_t w0 = b64_load_word(a);
+	uint32_t w0;
 
-	while (end - in > 4)
+	if (end - a < 8)
+		return 0;
+	w0 = b64_load_word_from(a, in);
+	while (end - a >= 8)
 	{
 		uint32_t w1 = b64_load_word(a + 4);
 		uint32_t v, bytes;

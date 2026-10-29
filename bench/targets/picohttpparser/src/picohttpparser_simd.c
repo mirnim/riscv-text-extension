@@ -73,10 +73,10 @@
  * or carry out of a hit lane leaks into the next one), but never a lane below
  * it, so the lowest flagged lane is always the first real hit.
  *
- * Words are only loaded from 4-byte-aligned addresses.  The aligned word that
- * holds *buf can reach up to 3 bytes before the buffer or past buf_end; those
- * lanes are ignored.  An aligned word never crosses a page or PMP boundary,
- * so these reads cannot fault.
+ * Words are loaded from 4-byte-aligned addresses only, and no load touches a
+ * byte outside [buf, buf_end): the scanners do not know where the buffer
+ * starts, so an unaligned first word is built from its bytes at or after
+ * *buf, one by one, and so are the 1-3 bytes left at the end.
  */
 #define SWAR_ONES 0x01010101u
 #define SWAR_HIGHS 0x80808080u
@@ -87,6 +87,18 @@ static inline uint32_t swar_load(const char *p)
 {
     uint32_t w;
     __builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+    return w;
+}
+
+/* q[0..n-1] as the low lanes of a word, other lanes 0; 1 <= n <= 3. */
+static inline uint32_t swar_load_bytes(const char *q, size_t n)
+{
+    uint32_t w = (unsigned char)q[0];
+    if (n > 1) {
+        w |= (uint32_t)(unsigned char)q[1] << 8;
+        if (n > 2)
+            w |= (uint32_t)(unsigned char)q[2] << 16;
+    }
     return w;
 }
 
@@ -125,27 +137,43 @@ static inline uint32_t swar_not_name_mask(uint32_t x)
 
 /*
  * The first char in [buf, buf_end) flagged by MASK, or buf_end.  The first
- * word is the aligned one holding *buf, shifted down so that lane 0 is *buf;
- * the zero lanes shifted in on top are cut off before the search.
+ * word holds *buf in lane 0: the aligned word at buf if it fits, else the
+ * bytes up to the next aligned word.  Whole words follow, then the 1-3 bytes
+ * left at the end, if any.  Lanes past what was read are 0, and a hit in a
+ * lane past buf_end means no hit.
  */
 #define SWAR_FINDCHAR(name, MASK)                                                                                                  \
     static inline const char *name(const char *buf, const char *buf_end)                                                           \
     {                                                                                                                              \
-        uint32_t sh = 8 * (uint32_t)((uintptr_t)buf & 3);                                                                          \
-        const char *a = buf - (sh >> 3);                                                                                           \
-        uint32_t m = MASK(swar_load(a) >> sh) & (0xffffffffu >> sh);                                                               \
+        size_t n = (size_t)((0u - (uintptr_t)buf) & 3); /* bytes to the next aligned word */                                     \
+        const char *a = buf + n;                                                                                                   \
+        uint32_t x, m;                                                                                                             \
+        if (buf >= buf_end)                                                                                                        \
+            return buf_end;                                                                                                        \
+        if (n == 0)                                                                                                                \
+            n = 4;                                                                                                                 \
+        if (buf_end - buf < (ptrdiff_t)n)                                                                                          \
+            n = (size_t)(buf_end - buf);                                                                                           \
+        x = n == 4 ? swar_load(buf) : swar_load_bytes(buf, n);                                                                     \
+        m = MASK(x) & (0xffffffffu >> (8 * (4 - n)));                                                                              \
         if (m == 0) {                                                                                                              \
-            /* the next word is loaded a step ahead, so its load latency overlaps the loop branch */                             \
-            uint32_t w;                                                                                                            \
-            a += 4;                                                                                                                \
-            if (a >= buf_end)                                                                                                      \
-                return buf_end;                                                                                                    \
-            w = swar_load(a);                                                                                                      \
-            while ((m = MASK(w)) == 0) {                                                                                           \
-                if (a + 4 >= buf_end)                                                                                              \
-                    return buf_end;                                                                                                \
-                w = swar_load(a + 4);                                                                                              \
+            if (a == buf)                                                                                                          \
                 a += 4;                                                                                                            \
+            /* whole words, each loaded a step ahead so the load latency overlaps the loop branch */                             \
+            if (buf_end - a >= 4) {                                                                                                \
+                x = swar_load(a);                                                                                                  \
+                while ((m = MASK(x)) == 0) {                                                                                       \
+                    a += 4;                                                                                                        \
+                    if (buf_end - a < 4)                                                                                           \
+                        break;                                                                                                     \
+                    x = swar_load(a);                                                                                              \
+                }                                                                                                                  \
+            }                                                                                                                      \
+            if (m == 0) {                                                                                                          \
+                if (a >= buf_end)                                                                                                  \
+                    return buf_end;                                                                                                \
+                if ((m = MASK(swar_load_bytes(a, (size_t)(buf_end - a)))) == 0)                                                    \
+                    return buf_end;                                                                                                \
             }                                                                                                                      \
             buf = a;                                                                                                               \
         }                                                                                                                          \
