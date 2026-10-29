@@ -9,6 +9,7 @@ several *variants* of its source, so an edited copy can be compared with the ori
 ./run_bench.sh libb64 5 base b     # chosen variants, 5 iterations
 ./run_bench.sh all                 # every target
 ./build.sh picohttpparser          # build only: build/picohttpparser/<variant>.elf
+PAYLOAD=payload_iot.json ./run_bench.sh jsmn   # another payload file of the target
 ```
 
 A variant that fails (parser rejected the payload, wrong round-trip result) is
@@ -23,14 +24,38 @@ targets/<name>/
   bench.conf       which sources to build, payload file, -march per variant
   adapter.c        bench_run(): calls the library once on the payload
   payload.*        input data, embedded into the ELF at build time
+  payload_iot.*    larger, IoT-style input (pretty-printed JSON with Korean text,
+                   a ~900-byte HTTP request, ~1 KB of text to base64); pick it with PAYLOAD=
   src/             one copy of the library source per variant (<file>_<variant>.c)
   include/         the library's headers
 third_party/       rv32-newlib.tgz (C library for toolchains that ship without one)
 build/             output, not committed
 ```
 
-Variants default to `base` (rv32i), `b` (rv32i_zba_zbb_zbs) and `simd` (rv32i).
+Variants default to `base` (rv32im), `b` (rv32im_zba_zbb_zbs) and `simd` (rv32im).
 Keep `*_base.c` as the unmodified upstream source and edit the others.
+
+## SWAR variants
+
+`*_simd.c` keeps the library's functions and control flow and replaces the
+inner byte loops with SWAR ("SIMD within a register") code: each step loads a
+32-bit word, classifies its 4 chars with plain ALU ops, and jumps to the first
+char that needs the original per-char handling (which is left unchanged).
+`*_b.c` is the same code with Zbb: `__builtin_ctz` finds that char, `orc.b`
+(inline asm: GCC 13 has no builtin) gives exact byte compares where that is
+shorter, `__builtin_bswap32` (`rev8`) splits base64 groups.
+
+- Loads are 4-byte aligned only. Unaligned data is shifted out of the aligned
+  word(s) that hold it. The aligned word holding the first/last byte can reach
+  up to 3 bytes outside the buffer; those lanes are ignored, and an aligned
+  word never crosses a page/PMP boundary.
+- Masks put 0x80 in each matching lane. Most are "first-exact": a borrow out of
+  a matching lane may also flag lanes above it, never below, so the lowest
+  flagged lane is always right.
+- Word mode only pays off past a few chars on rv32im (mask constants plus
+  finding the first flagged lane cost ~20 instructions), so each scanner was
+  tuned on both payloads: e.g. jsmn keeps primitives bytewise, coreJSON skips
+  runs of blanks with a plain word compare.
 
 ## Adding a target
 
@@ -42,7 +67,7 @@ Keep `*_base.c` as the unmodified upstream source and edit the others.
    ```bash
    SRC='src/foo_$V.c src/bar_$V.c'   # single quotes: $V is the variant
    PAYLOAD=payload.txt
-   # optional: VARIANTS="base b", ARCH_b=rv32i_zbb, KEEP_NEWLINE=1, CFLAGS=-DFOO
+   # optional: VARIANTS="base b", ARCH_b=rv32im_zbb, KEEP_NEWLINE=1, CFLAGS=-DFOO
    ```
 4. Write `targets/NAME/adapter.c` with `int bench_run(const char *buf, size_t len)`
    (return 1 on success), and optionally `int bench_check(void)` to verify the

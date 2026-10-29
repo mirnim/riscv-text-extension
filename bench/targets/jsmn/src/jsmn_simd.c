@@ -100,6 +100,152 @@ JSMN_API int jsmn_parse(jsmn_parser *parser, const char *js, const size_t len,
                         jsmntok_t *tokens, const unsigned int num_tokens);
 
 #ifndef JSMN_HEADER
+#include <stdint.h>
+
+/*
+ * SWAR ("SIMD within a register") helpers: classify 4 chars per 32-bit word
+ * with plain RV32IM ALU ops.  Lanes are little-endian (RISC-V): lane 0 is the
+ * lowest address.  A mask has 0x80 set in each lane where its condition holds.
+ *
+ * "First-exact" masks may also flag lanes ABOVE the first real hit (a borrow
+ * or carry out of a hit lane leaks into the next one), but never a lane below
+ * it, so the lowest flagged lane is always the first real hit.
+ *
+ * Words are only loaded from 4-byte-aligned addresses.  The aligned word that
+ * holds js[pos] can reach up to 3 bytes before js[0] or past js[len - 1];
+ * those lanes are ignored.  An aligned word never crosses a page or PMP
+ * boundary, so these reads cannot fault.
+ */
+#define JSMN_ONES 0x01010101U
+#define JSMN_HIGHS 0x80808080U
+#define JSMN_SPLAT(c) (JSMN_ONES * (uint32_t)(unsigned char)(c))
+
+/* p must be word aligned; saying so lets gcc emit one lw. */
+static inline uint32_t jsmn_load_word(const char *p) {
+  uint32_t w;
+  __builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+  return w;
+}
+
+/* Index of the lowest non-zero lane; m must be non-zero.  rv32im has no ctz,
+ * so pick the half, then the lane, without branches. */
+static inline unsigned int jsmn_first_byte(uint32_t m) {
+  uint32_t half = (uint32_t)((m << 16) == 0) << 4; /* 16 if lanes 0-1 are 0 */
+  return (half >> 3) + (uint32_t)(((m >> half) & 0xFF) == 0);
+}
+
+/* First-exact: '"', '\\' or '\0'. */
+static inline uint32_t jsmn_string_stop_mask(uint32_t x) {
+  uint32_t q = x ^ JSMN_SPLAT('"');
+  uint32_t b = x ^ JSMN_SPLAT('\\');
+  return ((q - JSMN_ONES) | (b - JSMN_ONES) | (x - JSMN_ONES)) & ~x &
+         JSMN_HIGHS;
+}
+
+/* Index of the first '"', '\\' or '\0' in js[pos..len), or len.  The first
+ * word is the aligned one holding js[pos], shifted down so that lane 0 is
+ * js[pos]; the zero lanes shifted in on top are cut off before the search. */
+static inline unsigned int jsmn_find_string_stop(const char *js,
+                                                 unsigned int pos,
+                                                 const size_t len) {
+  const char *p = &js[pos];
+  const char *end = &js[len];
+  uint32_t sh = 8 * (uint32_t)((uintptr_t)p & 3);
+  const char *a = p - (sh >> 3);
+  uint32_t m =
+      jsmn_string_stop_mask(jsmn_load_word(a) >> sh) & (0xFFFFFFFFU >> sh);
+  if (m == 0) {
+    /* Each word is loaded a step ahead of its mask, so the load latency
+     * overlaps the loop branch. */
+    uint32_t w;
+    a += 4;
+    if (a >= end) {
+      return (unsigned int)len;
+    }
+    w = jsmn_load_word(a);
+    while ((m = jsmn_string_stop_mask(w)) == 0) {
+      if (a + 4 >= end) {
+        return (unsigned int)len;
+      }
+      w = jsmn_load_word(a + 4);
+      a += 4;
+    }
+    p = a;
+  }
+  p += jsmn_first_byte(m);
+  return p < end ? (unsigned int)(p - js) : (unsigned int)len;
+}
+
+#define jsmn_is_space(c) ((c) == ' ' || (c) == '\t' || (c) == '\n' || (c) == '\r')
+
+/* Index of the first byte other than ' ' in js[pos..len), or len.  Works on
+ * x ^ "    ", where a blank is a zero lane: whole words of blanks need only
+ * a compare, and the zero lanes shifted in on top already count as blanks. */
+static inline unsigned int jsmn_find_not_blank(const char *js,
+                                               unsigned int pos,
+                                               const size_t len) {
+  const char *p = &js[pos];
+  const char *end = &js[len];
+  uint32_t sh = 8 * (uint32_t)((uintptr_t)p & 3);
+  const char *a = p - (sh >> 3);
+  uint32_t y = (jsmn_load_word(a) ^ JSMN_SPLAT(' ')) >> sh;
+  if (y == 0) {
+    /* As in jsmn_find_string_stop(), each word is loaded a step ahead. */
+    uint32_t w;
+    a += 4;
+    if (a >= end) {
+      return (unsigned int)len;
+    }
+    w = jsmn_load_word(a);
+    while ((y = w ^ JSMN_SPLAT(' ')) == 0) {
+      if (a + 4 >= end) {
+        return (unsigned int)len;
+      }
+      w = jsmn_load_word(a + 4);
+      a += 4;
+    }
+    p = a;
+  }
+  p += jsmn_first_byte(y);
+  return p < end ? (unsigned int)(p - js) : (unsigned int)len;
+}
+
+/* Index of the first non-whitespace byte in js[pos..len), or len.  Runs of
+ * ' ' (indentation) are skipped 4 at a time, other whitespace bytewise. */
+__attribute__((noinline)) static unsigned int
+jsmn_skip_space_run(const char *js, unsigned int pos, const size_t len) {
+  while (pos < len && jsmn_is_space(js[pos])) {
+    if (js[pos] == ' ') {
+      pos = jsmn_find_not_blank(js, pos, len);
+    } else {
+      pos++;
+    }
+  }
+  return pos;
+}
+
+/* True if js[pos..pos+3] are all hex digits; they must lie inside js. */
+static int jsmn_is_hex4(const char *js, unsigned int pos) {
+  const char *p = &js[pos];
+  uint32_t sh = 8 * (uint32_t)((uintptr_t)p & 3);
+  const char *a = p - (sh >> 3);
+  uint32_t x = jsmn_load_word(a) >> sh;
+  uint32_t lower, digit, alpha;
+  if (sh != 0) {
+    x |= jsmn_load_word(a + 4) << (32 - sh);
+  }
+  /* With no lane >= 0x80, adding a constant <= 0x80 cannot carry out of a
+   * lane, so the range tests are exact. */
+  if ((x & JSMN_HIGHS) != 0) {
+    return 0;
+  }
+  lower = x | JSMN_SPLAT(0x20); /* 'A'-'F' -> 'a'-'f' */
+  digit = (x + JSMN_SPLAT(0x80 - '0')) & ~(x + JSMN_SPLAT(0x80 - ('9' + 1)));
+  alpha = (lower + JSMN_SPLAT(0x80 - 'a')) &
+          ~(lower + JSMN_SPLAT(0x80 - ('f' + 1)));
+  return ((digit | alpha) & JSMN_HIGHS) == JSMN_HIGHS;
+}
+
 /**
  * Allocates a fresh unused token from the token pool.
  */
@@ -140,6 +286,9 @@ static int jsmn_parse_primitive(jsmn_parser *parser, const char *js,
 
   start = parser->pos;
 
+  /* Stays bytewise: primitives (numbers, true/false/null) average ~5 chars,
+   * and their stop set (delimiters, controls, DEL, non-ASCII) needs 7 mask
+   * constants, so a word scan measured slower on both payloads. */
   for (; parser->pos < len && js[parser->pos] != '\0'; parser->pos++) {
     switch (js[parser->pos]) {
 #ifndef JSMN_STRICT
@@ -201,7 +350,14 @@ static int jsmn_parse_string(jsmn_parser *parser, const char *js,
   parser->pos++;
   
   for (; parser->pos < len && js[parser->pos] != '\0'; parser->pos++) {
-    char c = js[parser->pos];
+    char c;
+
+    /* Jump to the next '"', '\\' or '\0'; plain chars need no handling. */
+    parser->pos = jsmn_find_string_stop(js, parser->pos, len);
+    if (parser->pos >= len || js[parser->pos] == '\0') {
+      break;
+    }
+    c = js[parser->pos];
 
     /* Quote: end of string */
     if (c == '\"') {
@@ -238,6 +394,11 @@ static int jsmn_parse_string(jsmn_parser *parser, const char *js,
       /* Allows escaped symbol \uXXXX */
       case 'u':
         parser->pos++;
+        /* All four hex digits at once; anything else bytewise as before. */
+        if (len - parser->pos >= 4 && jsmn_is_hex4(js, parser->pos)) {
+          parser->pos += 3;
+          break;
+        }
         for (i = 0; i < 4 && parser->pos < len && js[parser->pos] != '\0';
              i++) {
           /* If it isn't a hex character we have an error */
@@ -372,6 +533,10 @@ JSMN_API int jsmn_parse(jsmn_parser *parser, const char *js, const size_t len,
     case '\r':
     case '\n':
     case ' ':
+      /* Skip the rest of the run; the loop's pos++ then moves past it. */
+      if (parser->pos + 1 < len && jsmn_is_space(js[parser->pos + 1])) {
+        parser->pos = jsmn_skip_space_run(js, parser->pos + 1, len) - 1;
+      }
       break;
     case ':':
       parser->toksuper = parser->toknext - 1;

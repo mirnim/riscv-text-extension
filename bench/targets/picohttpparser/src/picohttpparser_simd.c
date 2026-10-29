@@ -60,6 +60,104 @@
 
 #define IS_PRINTABLE_ASCII(c) ((unsigned char)(c)-040u < 0137u)
 
+#ifndef __SSE4_2__
+#include <stdint.h>
+
+/*
+ * SWAR ("SIMD within a register") scanners, used where the SSE4.2 build calls
+ * findchar_fast(): 4 chars per 32-bit word with plain RV32IM ALU ops.  Lanes
+ * are little-endian (RISC-V): lane 0 is the lowest address.  A mask has 0x80
+ * set in each lane where its condition holds.
+ *
+ * "First-exact" masks may also flag lanes ABOVE the first real hit (a borrow
+ * or carry out of a hit lane leaks into the next one), but never a lane below
+ * it, so the lowest flagged lane is always the first real hit.
+ *
+ * Words are only loaded from 4-byte-aligned addresses.  The aligned word that
+ * holds *buf can reach up to 3 bytes before the buffer or past buf_end; those
+ * lanes are ignored.  An aligned word never crosses a page or PMP boundary,
+ * so these reads cannot fault.
+ */
+#define SWAR_ONES 0x01010101u
+#define SWAR_HIGHS 0x80808080u
+#define SWAR_SPLAT(c) (SWAR_ONES * (uint32_t)(unsigned char)(c))
+
+/* p must be word aligned; saying so lets gcc emit one lw. */
+static inline uint32_t swar_load(const char *p)
+{
+    uint32_t w;
+    __builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+    return w;
+}
+
+/* Index of the lowest non-zero lane; m must be non-zero.  rv32im has no ctz,
+ * so pick the half, then the lane, without branches. */
+static inline unsigned swar_first_byte(uint32_t m)
+{
+    uint32_t half = (uint32_t)((m << 16) == 0) << 4; /* 16 if lanes 0-1 are zero */
+    return (half >> 3) + (uint32_t)(((m >> half) & 0xff) == 0);
+}
+
+/* First-exact: not printable ASCII (< 0x20, DEL or >= 0x80), like !IS_PRINTABLE_ASCII(). */
+static inline uint32_t swar_nonprintable_mask(uint32_t x)
+{
+    return ((x - SWAR_SPLAT(040)) | (x + SWAR_ONES) | x) & SWAR_HIGHS;
+}
+
+/* First-exact: ends a request target: a control char or SP (<= 0x20), or DEL. */
+static inline uint32_t swar_target_end_mask(uint32_t x)
+{
+    uint32_t del = x ^ SWAR_SPLAT(0177);
+    return (((x - SWAR_SPLAT(041)) & ~x) | ((del - SWAR_ONES) & ~del)) & SWAR_HIGHS;
+}
+
+/* First-exact: anything but a letter or '-', the bulk of method and header
+ * names.  Other token chars stop the scan too and are checked bytewise.
+ * Carries out of the adds only start in lanes >= 0x80, which are hits. */
+static inline uint32_t swar_not_name_mask(uint32_t x)
+{
+    uint32_t lower = x | SWAR_SPLAT(0x20); /* 'A'-'Z' -> 'a'-'z' */
+    uint32_t letter = (lower + SWAR_SPLAT(0x80 - 'a')) & ~(lower + SWAR_SPLAT(0x80 - ('z' + 1)));
+    uint32_t dash = x ^ SWAR_SPLAT('-');
+    uint32_t not_dash = ((dash & ~SWAR_HIGHS) + ~SWAR_HIGHS) | dash; /* exact: no borrow to leak */
+    return ((~letter & not_dash) | x) & SWAR_HIGHS;
+}
+
+/*
+ * The first char in [buf, buf_end) flagged by MASK, or buf_end.  The first
+ * word is the aligned one holding *buf, shifted down so that lane 0 is *buf;
+ * the zero lanes shifted in on top are cut off before the search.
+ */
+#define SWAR_FINDCHAR(name, MASK)                                                                                                  \
+    static inline const char *name(const char *buf, const char *buf_end)                                                           \
+    {                                                                                                                              \
+        uint32_t sh = 8 * (uint32_t)((uintptr_t)buf & 3);                                                                          \
+        const char *a = buf - (sh >> 3);                                                                                           \
+        uint32_t m = MASK(swar_load(a) >> sh) & (0xffffffffu >> sh);                                                               \
+        if (m == 0) {                                                                                                              \
+            /* the next word is loaded a step ahead, so its load latency overlaps the loop branch */                             \
+            uint32_t w;                                                                                                            \
+            a += 4;                                                                                                                \
+            if (a >= buf_end)                                                                                                      \
+                return buf_end;                                                                                                    \
+            w = swar_load(a);                                                                                                      \
+            while ((m = MASK(w)) == 0) {                                                                                           \
+                if (a + 4 >= buf_end)                                                                                              \
+                    return buf_end;                                                                                                \
+                w = swar_load(a + 4);                                                                                              \
+                a += 4;                                                                                                            \
+            }                                                                                                                      \
+            buf = a;                                                                                                               \
+        }                                                                                                                          \
+        buf += swar_first_byte(m);                                                                                                 \
+        return buf < buf_end ? buf : buf_end;                                                                                      \
+    }
+
+SWAR_FINDCHAR(findchar_nonprintable, swar_nonprintable_mask)
+SWAR_FINDCHAR(findchar_target_end, swar_target_end_mask)
+SWAR_FINDCHAR(findchar_not_name, swar_not_name_mask)
+#endif
+
 #define CHECK_EOF()                                                                                                                \
     if (buf == buf_end) {                                                                                                          \
         *ret = -2;                                                                                                                 \
@@ -76,6 +174,13 @@
     CHECK_EOF();                                                                                                                   \
     EXPECT_CHAR_NO_CHECK(ch);
 
+#ifdef __SSE4_2__
+#define ADVANCE_TOKEN_SWAR()
+#else
+/* Jump to the first char that ends the target (or buf_end). */
+#define ADVANCE_TOKEN_SWAR() buf = findchar_target_end(buf, buf_end)
+#endif
+
 #define ADVANCE_TOKEN(tok, toklen)                                                                                                 \
     do {                                                                                                                           \
         const char *tok_start = buf;                                                                                               \
@@ -83,6 +188,7 @@
         int found2;                                                                                                                \
         buf = findchar_fast(buf, buf_end, ranges2, 4, &found2);                                                                    \
         if (!found2) {                                                                                                             \
+            ADVANCE_TOKEN_SWAR();                                                                                                  \
             CHECK_EOF();                                                                                                           \
         }                                                                                                                          \
         while (1) {                                                                                                                \
@@ -152,25 +258,11 @@ static const char *get_token_to_eol(const char *buf, const char *buf_end, const 
     if (found)
         goto FOUND_CTL;
 #else
-    /* find non-printable char within the next 8 bytes, this is the hottest code; manually inlined */
-    while (likely(buf_end - buf >= 8)) {
-#define DOIT()                                                                                                                     \
-    do {                                                                                                                           \
-        if (unlikely(!IS_PRINTABLE_ASCII(*buf)))                                                                                   \
-            goto NonPrintable;                                                                                                     \
-        ++buf;                                                                                                                     \
-    } while (0)
-        DOIT();
-        DOIT();
-        DOIT();
-        DOIT();
-        DOIT();
-        DOIT();
-        DOIT();
-        DOIT();
-#undef DOIT
-        continue;
-    NonPrintable:
+    /* find non-printable char a word at a time, this is the hottest code */
+    while (1) {
+        buf = findchar_nonprintable(buf, buf_end);
+        CHECK_EOF();
+        /* HT and bytes >= 0x80 are allowed in a value */
         if ((likely((unsigned char)*buf < '\040') && likely(*buf != '\011')) || unlikely(*buf == '\177')) {
             goto FOUND_CTL;
         }
@@ -270,6 +362,11 @@ static const char *parse_token(const char *buf, const char *buf_end, const char 
         CHECK_EOF();
     }
     while (1) {
+#ifndef __SSE4_2__
+        /* skip letters and '-' a word at a time */
+        buf = findchar_not_name(buf, buf_end);
+        CHECK_EOF();
+#endif
         if (*buf == next_char) {
             break;
         } else if (!token_char_map[(unsigned char)*buf]) {

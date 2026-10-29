@@ -4,8 +4,9 @@
 # The exec trace is streamed straight into cycles.py, so nothing large is
 # written to disk.
 #
-# Usage: [EXTRA=-D...] ./run_bench.sh TARGET|all [ITERS] [VARIANT...]
+# Usage: [EXTRA=-D...] [PAYLOAD=file] ./run_bench.sh TARGET|all [ITERS] [VARIANT...]
 #   e.g. ./run_bench.sh corejson          all variants, 1 iteration
+#        PAYLOAD=payload_iot.json ./run_bench.sh jsmn   another payload of the target
 #        ./run_bench.sh libb64 5 base b   two variants, 5 iterations
 set -eo pipefail
 cd "$(dirname "$0")"

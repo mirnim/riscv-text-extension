@@ -2,7 +2,8 @@
 # Build the variants of one benchmark target into build/TARGET/VARIANT.elf.
 # Settings come from targets/TARGET/bench.conf (see README.md).
 #
-# Usage: [EXTRA=-D...] [NEWLIB=dir] ./build.sh TARGET [VARIANT...]
+# Usage: [EXTRA=-D...] [NEWLIB=dir] [PAYLOAD=file] ./build.sh TARGET [VARIANT...]
+#   PAYLOAD overrides bench.conf's payload, e.g. PAYLOAD=payload_iot.json
 set -e
 cd "$(dirname "$0")"
 
@@ -13,18 +14,20 @@ if [ -z "$TARGET" ] || [ ! -f "targets/$TARGET/bench.conf" ]; then
 fi
 shift
 T=targets/$TARGET
+PAYLOAD_OVERRIDE=$PAYLOAD
 OUT=build/$TARGET
 
 # Defaults; bench.conf may override any of them.
 VARIANTS="base b simd"
-ARCH_base=rv32i
-ARCH_b=rv32i_zba_zbb_zbs     # or rv32i_zbb for a narrower B baseline
-ARCH_simd=rv32i
+ARCH_base=rv32im
+ARCH_b=rv32im_zba_zbb_zbs    # or rv32im_zbb for a narrower B baseline
+ARCH_simd=rv32im
 SRC=                         # sources relative to $T, single-quoted so $V expands per variant
 PAYLOAD=payload.txt
 KEEP_NEWLINE=0               # 1: keep the payload's trailing newline
 CFLAGS=
 . "$T/bench.conf"
+[ -n "$PAYLOAD_OVERRIDE" ] && PAYLOAD=$PAYLOAD_OVERRIDE
 [ $# -gt 0 ] && VARIANTS="$*"
 
 CC=riscv64-unknown-elf-gcc
@@ -55,7 +58,7 @@ python3 tools/gen_payload.py $KEEP "$T/$PAYLOAD" "$OUT/payload.h"
 
 for V in $VARIANTS; do
   arch=ARCH_$V
-  A=${!arch:-rv32i}
+  A=${!arch:-rv32im}
   srcs=
   for s in $(eval echo "$SRC"); do srcs="$srcs $T/$s"; done
   $CC -march=$A $COMMON $CFLAGS -I"$OUT" -Icommon -I"$T/include" \

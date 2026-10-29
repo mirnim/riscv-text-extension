@@ -6,6 +6,109 @@ For details, see http://sourceforge.net/projects/libb64
 */
 
 #include <b64/cdecode.h>
+#include <stdint.h>
+
+/*
+ * SWAR ("SIMD within a register") helpers: 4 base64 chars per 32-bit word,
+ * plain RV32IM ALU ops.  Lanes are little-endian (RISC-V): lane 0 is the
+ * lowest address.  Words are only loaded from 4-byte-aligned addresses;
+ * unaligned input is funnel-shifted out of two aligned words.
+ */
+#define B64_ONES	0x01010101U
+#define B64_HIGHS	0x80808080U
+#define B64_SPLAT(c)	(B64_ONES * (uint32_t)(unsigned char)(c))
+
+/* p must be word aligned; saying so lets gcc emit one lw. */
+static inline uint32_t b64_load_word(const char* p)
+{
+	uint32_t w;
+	__builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
+	return w;
+}
+
+/* The 4 bytes that start sh/8 bytes into aligned word lo (sh = 0, 8, 16 or
+ * 24); hi is the next aligned word.  (hi << 1) << (31 - sh) is hi << (32 - sh)
+ * without the undefined shift by 32 when sh is 0. */
+static inline uint32_t b64_funnel(uint32_t lo, uint32_t hi, uint32_t sh)
+{
+	return (lo >> sh) | ((hi << 1) << (31 - sh));
+}
+
+/* 0x80 in each lane of x in [lo, hi]; every lane of x must be < 0x80, so
+ * adding a constant <= 0x80 cannot carry into the next lane. */
+static inline uint32_t b64_in_range(uint32_t x, uint32_t lo, uint32_t hi)
+{
+	return (x + B64_SPLAT(0x80 - lo)) & ~(x + B64_SPLAT(0x80 - (hi + 1))) & B64_HIGHS;
+}
+
+/* Four chars (one per lane) -> their 6-bit values, one per lane, in *v.
+ * Returns 0, leaving *v alone, if any lane is not in the base64 alphabet. */
+static inline int b64_decode_word(uint32_t x, uint32_t* v)
+{
+	uint32_t upper, lower, digit, sign, slash;
+
+	if ((x & B64_HIGHS) != 0)
+		return 0;
+	upper = b64_in_range(x, 'A', 'Z');
+	lower = b64_in_range(x, 'a', 'z');
+	digit = b64_in_range(x, '0', '9');
+	/* '+' and '/' are the lanes where (x | 4) == '/'. */
+	sign = ~(((x | B64_SPLAT(0x04)) ^ B64_SPLAT('/')) + B64_SPLAT(0x7F)) & B64_HIGHS;
+	if ((upper | lower | digit | sign) != B64_HIGHS)
+		return 0;
+
+	/* v = x - 'A', x - 'a' + 26, x - '0' + 52, x - '+' + 62 or x - '/' + 63.
+	 * Lane offsets are shifted out of the 0x80 masks where that is cheaper;
+	 * no lane goes below 0 or above 0xFF, so nothing crosses lanes. */
+	slash = x & (sign >> 5);			/* 0x04 in '/' lanes */
+	*v = x
+	   + (digit >> 5)				/* +4 */
+	   + ((sign - (sign >> 7)) & B64_SPLAT(19))	/* +19 */
+	   - (slash - (slash >> 2))			/* -3 for '/' */
+	   - ((upper >> 1) | (upper >> 7))		/* -0x41 */
+	   - ((lower - (lower >> 7)) & B64_SPLAT(0x47));	/* -0x47 */
+	return 1;
+}
+
+/* Four 6-bit values (lanes 0-3) -> the 24-bit value v0:v1:v2:v3, whose bytes,
+ * high to low, are the 3 output bytes. */
+static inline uint32_t b64_pack4(uint32_t v)
+{
+	uint32_t pairs = ((v & 0x00FF00FFU) << 6) | ((v >> 8) & 0x00FF00FFU);	/* v0:v1, v2:v3 */
+
+	return ((pairs << 20) >> 8) | (pairs >> 16);
+}
+
+/* Decode 4 chars at a time from in while all of them are alphabet chars,
+ * 3 bytes each to out; stops at the first word holding anything else.  > 4
+ * chars left keeps both aligned words of each word inside the input.  Out of
+ * line, so its mask constants do not compete for registers with the
+ * per-char code.  Returns the number of chars consumed. */
+__attribute__((noinline)) static size_t b64_decode_words(const char* in, const char* end, char* out)
+{
+	const char* start = in;
+	uint32_t sh = 8 * (uint32_t)((uintptr_t)in & 3);
+	const char* a = in - (sh >> 3);
+	uint32_t w0 = b64_load_word(a);
+
+	while (end - in > 4)
+	{
+		uint32_t w1 = b64_load_word(a + 4);
+		uint32_t v, bytes;
+
+		if (!b64_decode_word(b64_funnel(w0, w1, sh), &v))
+			break;
+		bytes = b64_pack4(v);
+		out[0] = (char)(bytes >> 16);
+		out[1] = (char)(bytes >> 8);
+		out[2] = (char)bytes;
+		out += 3;
+		in += 4;
+		a += 4;
+		w0 = w1;
+	}
+	return (size_t)(in - start);
+}
 
 /*
  * Calculate a maximum required buffer length for decoded output based on input size.
@@ -52,6 +155,16 @@ size_t base64_decode_block(const char* code_in, const size_t length_in, void* pl
 		for(;;)
 		{
 	case step_a:
+			/* Groups of 4 alphabet chars -> 3 bytes, a word at a time.  '=',
+			 * line breaks and other skipped chars stop it; the per-char code
+			 * below takes over until the next group starts. */
+			if (code_in + length_in - codechar > 4)
+			{
+				size_t n = b64_decode_words(codechar, code_in + length_in, plainchar);
+
+				codechar += n;
+				plainchar += n / 4 * 3;
+			}
 			do {
 				if (codechar == code_in+length_in)
 				{

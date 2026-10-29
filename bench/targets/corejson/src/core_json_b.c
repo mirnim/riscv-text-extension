@@ -41,258 +41,272 @@ typedef union
     uint8_t u;
 } char_;
 
-#if ( CHAR_MIN == 0 )
-    #define isascii_( x )    ( ( x ) <= '\x7F' )
+#if (CHAR_MIN == 0)
+#define isascii_(x) ((x) <= '\x7F')
 #else
-    #define isascii_( x )    ( ( x ) >= '\0' )
+#define isascii_(x) ((x) >= '\0')
 #endif
-#define iscntrl_( x )        ( isascii_( x ) && ( ( x ) < ' ' ) )
-#define isdigit_( x )        ( ( ( x ) >= '0' ) && ( ( x ) <= '9' ) )
+#define iscntrl_(x) (isascii_(x) && ((x) < ' '))
+#define isdigit_(x) (((x) >= '0') && ((x) <= '9'))
 /* NB. This is whitespace as defined by the JSON standard (ECMA-404). */
-#define isspace_( x )                          \
-    ( ( ( x ) == ' ' ) || ( ( x ) == '\t' ) || \
-      ( ( x ) == '\n' ) || ( ( x ) == '\r' ) )
+#define isspace_(x)                   \
+    (((x) == ' ') || ((x) == '\t') || \
+     ((x) == '\n') || ((x) == '\r'))
 
-#define isOpenBracket_( x )           ( ( ( x ) == '{' ) || ( ( x ) == '[' ) )
-#define isCloseBracket_( x )          ( ( ( x ) == '}' ) || ( ( x ) == ']' ) )
-#define isCurlyPair_( x, y )          ( ( ( x ) == '{' ) && ( ( y ) == '}' ) )
-#define isSquarePair_( x, y )         ( ( ( x ) == '[' ) && ( ( y ) == ']' ) )
-#define isMatchingBracket_( x, y )    ( isCurlyPair_( x, y ) || isSquarePair_( x, y ) )
-#define isSquareOpen_( x )            ( ( x ) == '[' )
-#define isSquareClose_( x )           ( ( x ) == ']' )
-#define isCurlyOpen_( x )             ( ( x ) == '{' )
-#define isCurlyClose_( x )            ( ( x ) == '}' )
+#define isOpenBracket_(x) (((x) == '{') || ((x) == '['))
+#define isCloseBracket_(x) (((x) == '}') || ((x) == ']'))
+#define isCurlyPair_(x, y) (((x) == '{') && ((y) == '}'))
+#define isSquarePair_(x, y) (((x) == '[') && ((y) == ']'))
+#define isMatchingBracket_(x, y) (isCurlyPair_(x, y) || isSquarePair_(x, y))
+#define isSquareOpen_(x) ((x) == '[')
+#define isSquareClose_(x) ((x) == ']')
+#define isCurlyOpen_(x) ((x) == '{')
+#define isCurlyClose_(x) ((x) == '}')
 
 /*
- * SWAR ("SIMD within a register") helpers using Zbb: classify XLEN/8 chars
- * per register.  orc.b turns "byte == c" into an exact 0x00/0xFF lane mask,
- * ctz finds the first hit, and gcc folds the ~ into andn/orn.
+ * SWAR ("SIMD within a register") helpers: classify 4 chars per 32-bit word
+ * with RV32IM + Zbb ALU ops.  Lanes are little-endian (RISC-V): lane 0 is the
+ * lowest address.  A mask has 0x80 set in each lane where its condition holds.
  *
- * Words are only loaded from word-aligned addresses that lie entirely inside
- * the buffer, and byte lanes assume little-endian order (RISC-V).
+ * "First-exact" masks may also flag lanes ABOVE the first real hit (a borrow
+ * or carry out of a hit lane leaks into the next one), but never a lane below
+ * it, so the lowest flagged lane is always the first real hit.  That is all
+ * firstByte() looks at.
+ *
+ * Words are only loaded from 4-byte-aligned addresses.  The aligned word that
+ * holds buf[i] can reach up to 3 bytes before buf[0] or past buf[max - 1];
+ * those lanes are ignored.  An aligned word never crosses a page or PMP
+ * boundary, so these reads cannot fault.
  */
-typedef unsigned long jword_t;                 /* XLEN bits: 32 on RV32, 64 on RV64 */
-#define JW_BYTES        ( sizeof( jword_t ) )
-#define JW_ONES         ( ( ( jword_t ) -1 ) / 0xFFU )   /* 0x0101...01 */
-#define JW_HIGHS        ( JW_ONES * 0x80U )               /* 0x8080...80 */
-#define JW_SPLAT( b )   ( JW_ONES * ( jword_t ) ( uint8_t ) ( b ) )
-#define isWordAligned_( p )     ( ( ( ( uintptr_t ) ( p ) ) & ( JW_BYTES - 1U ) ) == 0U )
-/* Smallest index >= j whose address in buf is word aligned. */
-#define alignedIndex_( buf, j ) \
-    ( ( j ) + ( size_t ) ( ( 0U - ( ( uintptr_t ) ( buf ) + ( j ) ) ) & ( JW_BYTES - 1U ) ) )
+#define W_ONES (0x01010101U)
+#define W_HIGHS (0x80808080U)
+#define W_SPLAT(c) (W_ONES * (uint32_t)(uint8_t)(c))
 
-/* Strings and numbers are first scanned bytewise for up to this many chars
- * before switching to the word path.  0 (word path straight away) measured
- * fastest on a 533 KB real-world payload, since the leaf word scanners cost
- * little even for short strings; raise it for payloads of tiny tokens. */
-#ifndef SWAR_SCALAR_RUN
-    #define SWAR_SCALAR_RUN    0U
+/* Strings and digit runs are checked bytewise for up to this many chars
+ * before switching to words.  0 (words straight away) measured fastest on
+ * both payload.json and payload_iot.json. */
+#ifndef STRING_SCALAR_RUN
+#define STRING_SCALAR_RUN 0U
 #endif
-/* min( max, i + SWAR_SCALAR_RUN ); requires i <= max. */
-#define scalarLimit_( i, max ) \
-    ( ( ( ( max ) - ( i ) ) > SWAR_SCALAR_RUN ) ? ( ( i ) + SWAR_SCALAR_RUN ) : ( max ) )
+/* After a char that needs handling inside a string (escape, non-ASCII),
+ * stay bytewise until this many plain chars in a row; 2-8 measured the same. */
+#ifndef STRING_PLAIN_RUN
+#define STRING_PLAIN_RUN 4U
+#endif
+#ifndef DIGIT_SCALAR_RUN
+#define DIGIT_SCALAR_RUN 0U
+#endif
+/* min( max, i + n ); requires i <= max. */
+#define scalarLimit_(i, max, n) \
+    ((((max) - (i)) > (n)) ? ((i) + (n)) : (max))
 
-/* Single ld/lw.  p must be word aligned (every caller guarantees it); saying
- * so stops gcc from copying the word bytewise on strict-align targets. */
-static inline jword_t loadWord( const char * p )
+/* p must be word aligned.  Saying so lets gcc emit one lw; otherwise
+ * strict-align rv32 would copy the word bytewise. */
+static inline uint32_t loadWord(const char *p)
 {
-    jword_t w;
+    uint32_t w;
 
-    __builtin_memcpy( &w, __builtin_assume_aligned( p, sizeof( w ) ), sizeof( w ) );
+    __builtin_memcpy(&w, __builtin_assume_aligned(p, sizeof(w)), sizeof(w));
     return w;
 }
 
-/* Zbb orc.b: each byte -> 0xFF if non-zero, 0x00 if zero. */
-static inline jword_t orcB( jword_t x )
+/* Byte offset of p within its aligned word. */
+static inline uint32_t wordOffset(const char *p)
 {
-    jword_t r;
-
-    #if defined( __riscv_zbb )
-        __asm__ ( "orc.b %0, %1" : "=r" ( r ) : "r" ( x ) );
-    #else
-        /* Portable equivalent (host unit tests): bit 7 of each lane set iff
-         * the byte is non-zero, then widened to 0xFF. */
-        jword_t lows = JW_ONES * 0x7FU;
-
-        r = ( ( ( ( x & lows ) + lows ) | x ) & JW_HIGHS ) >> 7;
-        r *= 0xFFU;
-    #endif
-    return r;
+    return (uint32_t)((uintptr_t)p & 3U);
 }
 
-/* Index of the first (lowest-addressed) non-zero byte of a lane mask.
- * Zbb: ctz + srli. Caller guarantees m != 0. */
-#define firstSetByte( m )    ( ( size_t ) __builtin_ctzl( m ) >> 3 )
-
-/* 0xFF in each byte != c, 0x00 in each byte == c (exact). */
-static inline jword_t neMask( jword_t x,
-                              char c )
+/* buf[i..i+3] as a word, built from aligned loads.  Lanes at or past
+ * buf[max] are undefined; the second word is only read if it holds a byte
+ * below buf[max]. */
+static inline uint32_t loadWordAt(const char *buf,
+                                  size_t i,
+                                  size_t max)
 {
-    return orcB( x ^ JW_SPLAT( c ) );
-}
+    const char *p = &buf[i];
+    uint32_t off = wordOffset(p);
+    const char *a = &p[-(ptrdiff_t)off];
+    uint32_t w = loadWord(a) >> (8U * off);
 
-/* Non-zero lanes: bytes that are not JSON whitespace (exact). */
-static inline jword_t notSpaceMask( jword_t x )
-{
-    return neMask( x, ' ' ) & neMask( x, '\t' ) & neMask( x, '\n' ) & neMask( x, '\r' );
-}
-
-/* 0x80 lanes: bytes that are not ASCII digits (exact).
- * ( x | 0x80 ) - n leaves bit 7 set iff the byte is >= n, with no borrow
- * between lanes; bytes >= 0x80 are caught by the "| x". */
-static inline jword_t notDigitMask( jword_t x )
-{
-    jword_t ge0 = ( x | JW_HIGHS ) - JW_SPLAT( '0' );
-    jword_t gt9 = ( x | JW_HIGHS ) - JW_SPLAT( '9' + 1 );
-
-    return ( ~ge0 | gt9 | x ) & JW_HIGHS;
-}
-
-/* Non-zero lanes: bytes that end a run of plain string content (exact):
- * '"', '\\', a control char (< 0x20) or a non-ASCII (UTF-8) byte.
- * ( x | 0x80 ) - 0x20 clears bit 7 exactly in the lanes below 0x20. */
-static inline jword_t stringStopMask( jword_t x )
-{
-    jword_t ctrlOrHigh = ( ~( ( x | JW_HIGHS ) - JW_SPLAT( 0x20U ) ) | x ) & JW_HIGHS;
-
-    return ctrlOrHigh | ~( neMask( x, '"' ) & neMask( x, '\\' ) );
-}
-
-/* Scalar form of stringStopMask() for one char. */
-#define isStringStop_( c )                                         \
-    ( ( ( c ) == '"' ) || ( ( c ) == '\\' ) ||                      \
-      ( ( uint8_t ) ( c ) < 0x20U ) || ( ( uint8_t ) ( c ) >= 0x80U ) )
-
-/**
- * @brief Advance buffer index beyond a run of whitespace, 4 bytes at a time.
- *
- * Out of line so that the common "no whitespace here" check in skipSpace()
- * stays small enough to inline into every caller.
- *
- * @param[in] buf  The buffer to parse.
- * @param[in,out] start  The index at which to begin; buf[*start] is whitespace.
- * @param[in] max  The size of the buffer.
- */
-__attribute__( ( noinline ) )
-static void skipSpaceRun( const char * buf,
-                          size_t * start,
-                          size_t max )
-{
-    size_t i = *start;
-
-    /* Scalar head up to word alignment. */
-    while( ( i < max ) && isspace_( buf[ i ] ) && !isWordAligned_( &buf[ i ] ) )
+    if ((off != 0U) && (&a[4] < &buf[max]))
     {
-        i++;
+        w |= loadWord(&a[4]) << (32U - (8U * off));
     }
 
-    if( ( i < max ) && isspace_( buf[ i ] ) )
+    return w;
+}
+
+/* Index of the lowest non-zero lane (for a mask: the lowest flagged lane);
+ * m must be non-zero.  Zbb: ctz. */
+static inline size_t firstByte(uint32_t m)
+{
+    return (size_t)((uint32_t)__builtin_ctz(m) >> 3);
+}
+
+/* First-exact: '"', '\\', a control char (< 0x20) or a non-ASCII byte.
+ * x - 0x20 also sets bit 7 for some lanes >= 0x80, which are hits anyway. */
+static inline uint32_t stringStopMask(uint32_t x)
+{
+    uint32_t q = x ^ W_SPLAT('"');
+    uint32_t b = x ^ W_SPLAT('\\');
+
+    return ((q - W_ONES) | (b - W_ONES) | (x - W_SPLAT(0x20U)) | x) & W_HIGHS;
+}
+
+/* First-exact: lanes that are not ASCII digits. */
+static inline uint32_t notDigitMask(uint32_t x)
+{
+    return ((x - W_SPLAT('0')) | (x + W_SPLAT(0x7FU - '9')) | x) & W_HIGHS;
+}
+
+/*
+ * Index of the first lane flagged by MASK in buf[i..max), or max.  The first
+ * word is the aligned one holding buf[i], shifted down so that lane 0 is
+ * buf[i]; the zero lanes shifted in on top are cut off before the search.
+ */
+#define SWAR_FIND(name, MASK)                                       \
+    static inline size_t name(const char *buf,                      \
+                              size_t i,                             \
+                              size_t max)                           \
+    {                                                               \
+        const char *p = &buf[i];                                    \
+        const char *end = &buf[max];                                \
+        uint32_t sh = 8U * wordOffset(p);                           \
+        const char *a = &p[-(ptrdiff_t)(sh >> 3)];                  \
+        uint32_t m = MASK(loadWord(a) >> sh) & (0xFFFFFFFFU >> sh); \
+                                                                    \
+        if (m == 0U)                                                \
+        {                                                           \
+            /* Each word is loaded a step ahead of its mask, so the \
+             * load latency overlaps the loop branch. */            \
+            uint32_t w = 0U;                                        \
+                                                                    \
+            a = &a[4];                                              \
+            if (a >= end)                                           \
+            {                                                       \
+                return max;                                         \
+            }                                                       \
+            w = loadWord(a);                                        \
+            while ((m = MASK(w)) == 0U)                             \
+            {                                                       \
+                if (&a[4] >= end)                                   \
+                {                                                   \
+                    return max;                                     \
+                }                                                   \
+                w = loadWord(&a[4]);                                \
+                a = &a[4];                                          \
+            }                                                       \
+            p = a;                                                  \
+        }                                                           \
+                                                                    \
+        p = &p[firstByte(m)];                                       \
+        return (p < end) ? (size_t)(p - buf) : max;                 \
+    }
+
+SWAR_FIND(findStringStop, stringStopMask)
+SWAR_FIND(findNotDigit, notDigitMask)
+
+/* Index of the first byte other than ' ' in buf[i..max), or max.  Like
+ * SWAR_FIND, but on x ^ "    ", where a blank is a zero lane: whole words of
+ * blanks need only a compare, and the zero lanes shifted in on top of the
+ * first word already count as blanks. */
+static inline size_t findNotBlank(const char *buf,
+                                  size_t i,
+                                  size_t max)
+{
+    const char *p = &buf[i];
+    const char *end = &buf[max];
+    uint32_t sh = 8U * wordOffset(p);
+    const char *a = &p[-(ptrdiff_t)(sh >> 3)];
+    uint32_t y = (loadWord(a) ^ W_SPLAT(' ')) >> sh;
+
+    if (y == 0U)
     {
-        while( ( max - i ) >= JW_BYTES )
+        /* As in SWAR_FIND, each word is loaded a step ahead. */
+        uint32_t w = 0U;
+
+        a = &a[4];
+        if (a >= end)
         {
-            jword_t notSpace = notSpaceMask( loadWord( &buf[ i ] ) );
-
-            if( notSpace != 0U )
-            {
-                i += firstSetByte( notSpace );
-                break;
-            }
-
-            i += JW_BYTES;
+            return max;
         }
+        w = loadWord(a);
+        while ((y = w ^ W_SPLAT(' ')) == 0U)
+        {
+            if (&a[4] >= end)
+            {
+                return max;
+            }
+            w = loadWord(&a[4]);
+            a = &a[4];
+        }
+        p = a;
+    }
 
-        /* Scalar tail (fewer than 4 bytes left, or already at a non-space). */
-        while( ( i < max ) && isspace_( buf[ i ] ) )
+    p = &p[firstByte(y)];
+    return (p < end) ? (size_t)(p - buf) : max;
+}
+
+/**
+ * @brief Skip the rest of a long run of whitespace.
+ *
+ * Runs of ' ' (indentation) are skipped 4 at a time; other whitespace is rare
+ * enough to stay bytewise.  A leaf, so it needs no stack frame.
+ *
+ * @param[in] buf  The buffer to parse.
+ * @param[in] i  The index at which to begin.
+ * @param[in] max  The size of the buffer.
+ *
+ * @return the index of the first non-whitespace char, or max.
+ */
+__attribute__((noinline)) static size_t skipSpaceRun(const char *buf,
+                                                     size_t i,
+                                                     size_t max)
+{
+    while ((i < max) && isspace_(buf[i]))
+    {
+        if (buf[i] == ' ')
+        {
+            i = findNotBlank(buf, i, max);
+        }
+        else
         {
             i++;
         }
     }
 
-    *start = i;
+    return i;
 }
 
 /**
  * @brief Advance buffer index beyond whitespace.
  *
+ * A single whitespace char (": ", ",\n") is handled inline; longer runs
+ * continue in skipSpaceRun().
+ *
  * @param[in] buf  The buffer to parse.
  * @param[in,out] start  The index at which to begin.
  * @param[in] max  The size of the buffer.
  */
-static void skipSpace( const char * buf,
-                       size_t * start,
-                       size_t max )
+__attribute__((always_inline)) static inline void skipSpace(const char *buf,
+                                                            size_t *start,
+                                                            size_t max)
 {
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    size_t i = *start;
 
-    if( ( *start < max ) && isspace_( buf[ *start ] ) )
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+
+    if ((i < max) && isspace_(buf[i]))
     {
-        skipSpaceRun( buf, start, max );
+        i++;
+
+        if ((i < max) && isspace_(buf[i]))
+        {
+            i = skipSpaceRun(buf, i, max);
+        }
+
+        *start = i;
     }
-}
-
-/**
- * @brief Count the leading 1s in a byte.
- *
- * The high-order 1 bits of the first byte in a UTF-8 encoding
- * indicate the number of additional bytes to follow.
- *
- * @return the count
- */
-static size_t countHighBits( uint8_t c )
-{
-    return ( size_t ) __builtin_clz( ~( ( uint32_t ) c << 24U ) );
-}
-
-/**
- * @brief Is the value a legal Unicode code point and encoded with
- * the fewest bytes?
- *
- * The last Unicode code point is 0x10FFFF.
- *
- * Unicode 3.1 disallows UTF-8 interpretation of non-shortest form sequences.
- * 1 byte encodes 0 through 7 bits
- * 2 bytes encode 8 through 5+6 = 11 bits
- * 3 bytes encode 12 through 4+6+6 = 16 bits
- * 4 bytes encode 17 through 3+6+6+6 = 21 bits
- *
- * Unicode 3.2 disallows UTF-8 code point values in the surrogate range,
- * [U+D800 to U+DFFF].
- *
- * @note Disallow ASCII, as this is called only for multibyte sequences.
- */
-static bool shortestUTF8( size_t length,
-                          uint32_t value )
-{
-    bool ret = false;
-    uint32_t min = 0U, max = 0U;
-
-    coreJSON_ASSERT( ( length >= 2U ) && ( length <= 4U ) );
-
-    switch( length )
-    {
-        case 2:
-            min = ( uint32_t ) 1 << 7U;
-            max = ( ( uint32_t ) 1 << 11U ) - 1U;
-            break;
-
-        case 3:
-            min = ( uint32_t ) 1 << 11U;
-            max = ( ( uint32_t ) 1 << 16U ) - 1U;
-            break;
-
-        default:
-            min = ( uint32_t ) 1 << 16U;
-            max = 0x10FFFFU;
-            break;
-    }
-
-    if( ( value >= min ) && ( value <= max ) &&
-        ( ( value < 0xD800U ) || ( value > 0xDFFFU ) ) )
-    {
-        ret = true;
-    }
-
-    return ret;
 }
 
 /**
@@ -318,53 +332,80 @@ static bool shortestUTF8( size_t length,
  * would introduce a non-shortest sequence, and F5 or above would
  * introduce a value greater than the last code point, 0x10FFFF.
  */
-static bool skipUTF8MultiByte( const char * buf,
-                               size_t * start,
-                               size_t max )
+static bool skipUTF8MultiByte(const char *buf,
+                              size_t *start,
+                              size_t max)
 {
     bool ret = false;
-    size_t i = 0U, bitCount = 0U, j = 0U;
-    uint32_t value = 0U;
-    char_ c;
+    size_t i = 0U;
+    uint32_t w = 0U, lead = 0U, second = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
-    coreJSON_ASSERT( i < max );
-    coreJSON_ASSERT( !isascii_( buf[ i ] ) );
+    coreJSON_ASSERT(i < max);
+    coreJSON_ASSERT(!isascii_(buf[i]));
 
-    c.c = buf[ i ];
+    /* The whole sequence is checked from one word: lane 0 is the leading
+     * byte, lanes 1-3 the trailing bytes. */
+    w = loadWordAt(buf, i, max);
+    lead = w & 0xFFU;
+    second = (w >> 8) & 0xFFU;
 
-    if( ( c.u > 0xC1U ) && ( c.u < 0xF5U ) )
+    if ((lead > 0xC1U) && (lead < 0xF5U))
     {
-        bitCount = countHighBits( c.u );
-        value = ( ( uint32_t ) c.u ) & ( ( ( uint32_t ) 1 << ( 7U - bitCount ) ) - 1U );
+        size_t length = 0U;
+        uint32_t trail = 0U;              /* top two bits of each trailing byte */
+        uint32_t lo = 0x80U, hi = 0xBFU; /* range of the second byte */
 
-        /* The bit count is 1 greater than the number of bytes,
-         * e.g., when j is 2, we skip one more byte. */
-        for( j = bitCount - 1U; j > 0U; j-- )
+        if (lead < 0xE0U)
         {
-            i++;
+            length = 2U;
+            trail = 0x0000C000U;
+        }
+        else if (lead < 0xF0U)
+        {
+            length = 3U;
+            trail = 0x00C0C000U;
 
-            if( i >= max )
+            if (lead == 0xE0U)
             {
-                break;
+                lo = 0xA0U; /* below U+0800: not the shortest form */
             }
-
-            c.c = buf[ i ];
-
-            /* Additional bytes must match 10xxxxxx. */
-            if( ( c.u & 0xC0U ) != 0x80U )
+            else if (lead == 0xEDU)
             {
-                break;
+                hi = 0x9FU; /* U+D800 to U+DFFF: surrogates */
             }
+            else
+            {
+                /* MISRA 15.7 */
+            }
+        }
+        else
+        {
+            length = 4U;
+            trail = 0xC0C0C000U;
 
-            value = ( value << 6U ) | ( c.u & 0x3FU );
+            if (lead == 0xF0U)
+            {
+                lo = 0x90U; /* below U+10000: not the shortest form */
+            }
+            else if (lead == 0xF4U)
+            {
+                hi = 0x8FU; /* above U+10FFFF */
+            }
+            else
+            {
+                /* MISRA 15.7 */
+            }
         }
 
-        if( ( j == 0U ) && ( shortestUTF8( bitCount, value ) == true ) )
+        /* Trailing bytes must match 10xxxxxx and lie inside the buffer. */
+        if (((w & trail) == (trail & W_HIGHS)) &&
+            ((second - lo) <= (hi - lo)) &&
+            (length <= (max - i)))
         {
-            *start = i + 1U;
+            *start = i + length;
             ret = true;
         }
     }
@@ -382,24 +423,24 @@ static bool skipUTF8MultiByte( const char * buf,
  * @return true if a valid code point was present;
  * false otherwise.
  */
-static bool skipUTF8( const char * buf,
-                      size_t * start,
-                      size_t max )
+static bool skipUTF8(const char *buf,
+                     size_t *start,
+                     size_t max)
 {
     bool ret = false;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
-    if( *start < max )
+    if (*start < max)
     {
-        if( isascii_( buf[ *start ] ) )
+        if (isascii_(buf[*start]))
         {
             *start += 1U;
             ret = true;
         }
         else
         {
-            ret = skipUTF8MultiByte( buf, start, max );
+            ret = skipUTF8MultiByte(buf, start, max);
         }
     }
 
@@ -413,24 +454,24 @@ static bool skipUTF8( const char * buf,
  *
  * @return the integer value upon success or NOT_A_HEX_CHAR on failure.
  */
-#define NOT_A_HEX_CHAR    ( 0x10U )
-static uint8_t hexToInt( char c )
+#define NOT_A_HEX_CHAR (0x10U)
+static uint8_t hexToInt(char c)
 {
     char_ n;
 
     n.c = c;
 
-    if( ( c >= 'a' ) && ( c <= 'f' ) )
+    if ((c >= 'a') && (c <= 'f'))
     {
         n.c -= 'a';
         n.u += 10U;
     }
-    else if( ( c >= 'A' ) && ( c <= 'F' ) )
+    else if ((c >= 'A') && (c <= 'F'))
     {
         n.c -= 'A';
         n.u += 10U;
     }
-    else if( isdigit_( c ) )
+    else if (isdigit_(c))
     {
         n.c -= '0';
     }
@@ -440,6 +481,43 @@ static uint8_t hexToInt( char c )
     }
 
     return n.u;
+}
+
+/**
+ * @brief Convert four hexadecimal characters, packed in a word, to an integer.
+ *
+ * @param[in] x  The characters; lane 0 is the most significant digit.
+ * @param[out] outValue  The value, written only on success.
+ *
+ * @return true if all four lanes are hex digits; false otherwise.
+ */
+static bool hexWordToInt(uint32_t x,
+                         uint16_t *outValue)
+{
+    bool ret = false;
+
+    /* With no lane >= 0x80, adding a constant <= 0x80 cannot carry out of a
+     * lane, so the range tests below are exact. */
+    if ((x & W_HIGHS) == 0U)
+    {
+        uint32_t lower = x | W_SPLAT(0x20U); /* 'A'-'F' -> 'a'-'f' */
+        uint32_t digit = (x + W_SPLAT(0x80U - '0')) & ~(x + W_SPLAT(0x80U - ('9' + 1)));
+        uint32_t alpha = (lower + W_SPLAT(0x80U - 'a')) & ~(lower + W_SPLAT(0x80U - ('f' + 1)));
+
+        if (((digit | alpha) & W_HIGHS) == W_HIGHS)
+        {
+            /* Low nibble is the value for '0'-'9', value - 9 for letters. */
+            uint32_t letter = (alpha & W_HIGHS) >> 7;
+            uint32_t n = (x & 0x0F0F0F0FU) + (letter << 3) + letter;
+            /* Pairs: lane 0 = (n0 << 4) | n1, lane 2 = (n2 << 4) | n3. */
+            uint32_t pairs = ((n << 4) | (n >> 8)) & 0x00FF00FFU;
+
+            *outValue = (uint16_t)(((pairs & 0xFFU) << 8) | (pairs >> 16));
+            ret = true;
+        }
+    }
+
+    return ret;
 }
 
 /**
@@ -454,40 +532,34 @@ static uint8_t hexToInt( char c )
  * @return true if a valid escape sequence was present;
  * false otherwise.
  */
-static bool skipOneHexEscape( const char * buf,
-                              size_t * start,
-                              size_t max,
-                              uint16_t * outValue )
+static bool skipOneHexEscape(const char *buf,
+                             size_t *start,
+                             size_t max,
+                             uint16_t *outValue)
 {
     bool ret = false;
     size_t i = 0U, end = 0U;
     uint16_t value = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) && ( outValue != NULL ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U) && (outValue != NULL));
 
     i = *start;
-#define HEX_ESCAPE_LENGTH    ( 6U )   /* e.g., \u1234 */
+#define HEX_ESCAPE_LENGTH (6U) /* e.g., \u1234 */
     /* MISRA Ref 14.3.1 [Configuration dependent invariant] */
     /* More details at: https://github.com/FreeRTOS/coreJSON/blob/main/MISRA.md#rule-143 */
     /* coverity[misra_c_2012_rule_14_3_violation] */
     end = i + HEX_ESCAPE_LENGTH;
 
-    if( ( end > i ) && ( end < max ) && ( buf[ i ] == '\\' ) && ( buf[ i + 1U ] == 'u' ) )
+    if ((end > i) && (end < max) && (buf[i] == '\\') && (buf[i + 1U] == 'u'))
     {
-        for( i += 2U; i < end; i++ )
+        /* All four digits at once. */
+        if (hexWordToInt(loadWordAt(buf, i + 2U, max), &value) == true)
         {
-            uint8_t n = hexToInt( buf[ i ] );
-
-            if( n == NOT_A_HEX_CHAR )
-            {
-                break;
-            }
-
-            value = ( value << 4U ) | n;
+            i = end;
         }
     }
 
-    if( i == end )
+    if (i == end)
     {
         ret = true;
         *outValue = value;
@@ -512,32 +584,32 @@ static bool skipOneHexEscape( const char * buf,
  * @return true if a valid escape sequence was present;
  * false otherwise.
  */
-#define isHighSurrogate( x )    ( ( ( x ) >= 0xD800U ) && ( ( x ) <= 0xDBFFU ) )
-#define isLowSurrogate( x )     ( ( ( x ) >= 0xDC00U ) && ( ( x ) <= 0xDFFFU ) )
+#define isHighSurrogate(x) (((x) >= 0xD800U) && ((x) <= 0xDBFFU))
+#define isLowSurrogate(x) (((x) >= 0xDC00U) && ((x) <= 0xDFFFU))
 
-static bool skipHexEscape( const char * buf,
-                           size_t * start,
-                           size_t max )
+static bool skipHexEscape(const char *buf,
+                          size_t *start,
+                          size_t max)
 {
     bool ret = false;
     size_t i = 0U;
     uint16_t value = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( skipOneHexEscape( buf, &i, max, &value ) == true )
+    if (skipOneHexEscape(buf, &i, max, &value) == true)
     {
-        if( isHighSurrogate( value ) )
+        if (isHighSurrogate(value))
         {
-            if( ( skipOneHexEscape( buf, &i, max, &value ) == true ) &&
-                ( isLowSurrogate( value ) ) )
+            if ((skipOneHexEscape(buf, &i, max, &value) == true) &&
+                (isLowSurrogate(value)))
             {
                 ret = true;
             }
         }
-        else if( isLowSurrogate( value ) )
+        else if (isLowSurrogate(value))
         {
             /* premature low surrogate */
         }
@@ -547,7 +619,7 @@ static bool skipHexEscape( const char * buf,
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *start = i;
     }
@@ -565,45 +637,45 @@ static bool skipHexEscape( const char * buf,
  * @return true if a valid escape sequence was present;
  * false otherwise.
  */
-static bool skipEscape( const char * buf,
-                        size_t * start,
-                        size_t max )
+static bool skipEscape(const char *buf,
+                       size_t *start,
+                       size_t max)
 {
     bool ret = false;
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( ( i < ( max - 1U ) ) && ( buf[ i ] == '\\' ) )
+    if ((i < (max - 1U)) && (buf[i] == '\\'))
     {
-        char c = buf[ i + 1U ];
+        char c = buf[i + 1U];
 
-        switch( c )
+        switch (c)
         {
-            case 'u':
-                ret = skipHexEscape( buf, &i, max );
-                break;
+        case 'u':
+            ret = skipHexEscape(buf, &i, max);
+            break;
 
-            case '"':
-            case '\\':
-            case '/':
-            case 'b':
-            case 'f':
-            case 'n':
-            case 'r':
-            case 't':
-                i += 2U;
-                ret = true;
-                break;
+        case '"':
+        case '\\':
+        case '/':
+        case 'b':
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+            i += 2U;
+            ret = true;
+            break;
 
-            default:
-                break;
+        default:
+            break;
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *start = i;
     }
@@ -611,140 +683,111 @@ static bool skipEscape( const char * buf,
     return ret;
 }
 
+/* Scalar form of stringStopMask() for one char. */
+#define isStringStop_(c) \
+    ((((uint8_t)(c) - 0x20U) >= 0x60U) || ((c) == '"') || ((c) == '\\'))
+
 /**
- * @brief Scan string content bytewise from *start up to limit.
+ * @brief Finish a string that holds escapes, control or non-ASCII chars.
  *
- * Same per-char handling as the scalar original.
+ * Same per-char handling as the original skipString() loop, but the plain
+ * runs between such chars are skipped 4 bytes at a time.  Kept out of
+ * skipString() so that plain strings never pay for its stack frame.
  *
- * @return 1 if the closing quote was consumed, -1 if the content is invalid,
- * 0 if limit was reached first.
+ * @param[in] buf  The buffer to parse.
+ * @param[in,out] start  On success, the index after the closing quote.
+ * @param[in] i  The index of the first stop char that is not '"'.
+ * @param[in] max  The size of the buffer.
+ *
+ * @return true if the rest of the string was valid; false otherwise.
  */
-__attribute__( ( always_inline ) )
-static inline int8_t skipStringChars( const char * buf,
-                                      size_t * start,
-                                      size_t limit,
-                                      size_t max )
+__attribute__((noinline)) static bool skipStringRest(const char *buf,
+                                                     size_t *start,
+                                                     size_t i,
+                                                     size_t max)
 {
     int8_t status = 0;
-    size_t i = *start;
 
-    while( i < limit )
+    while (status == 0)
     {
-        if( buf[ i ] == '"' )
-        {
-            status = 1;
-            i++;
-            break;
-        }
+        /* Bytewise from the stop char until STRING_PLAIN_RUN plain chars in
+         * a row: text such as Korean is mostly multibyte chars with short
+         * ASCII gaps, which are not worth a word scan. */
+        size_t plain = 0U;
 
-        if( buf[ i ] == '\\' )
+        while ((i < max) && (plain < STRING_PLAIN_RUN))
         {
-            if( skipEscape( buf, &i, max ) != true )
+            size_t j = i;
+
+            if (!isStringStop_(buf[i]))
+            {
+                plain++;
+                i++;
+                continue;
+            }
+
+            plain = 0U;
+
+            if (buf[i] == '"')
+            {
+                status = 1;
+                i++;
+                break;
+            }
+
+            if (buf[i] == '\\')
+            {
+                if (skipEscape(buf, &j, max) != true)
+                {
+                    status = -1;
+                    break;
+                }
+            }
+            /* An unescaped control character is not allowed. */
+            else if (iscntrl_(buf[i]))
             {
                 status = -1;
                 break;
             }
+            else if (skipUTF8(buf, &j, max) != true)
+            {
+                status = -1;
+                break;
+            }
+            else
+            {
+                /* MISRA 15.7 */
+            }
+
+            i = j;
         }
-        /* An unescaped control character is not allowed. */
-        else if( iscntrl_( buf[ i ] ) )
+
+        if (status == 0)
         {
-            status = -1;
-            break;
-        }
-        else if( skipUTF8( buf, &i, max ) != true )
-        {
-            status = -1;
-            break;
-        }
-        else
-        {
-            /* MISRA 15.7 */
+            /* Plain content up to the next stop char, 4 bytes at a time. */
+            i = (i < max) ? findStringStop(buf, i, max) : max;
+
+            if (i == max)
+            {
+                status = -1;
+            }
         }
     }
 
-    *start = i;
-    return status;
-}
-
-/**
- * @brief Find the next byte of string content that needs per-char handling.
- *
- * Plain content is skipped a word at a time.  This is a leaf (no calls), so
- * it needs no stack frame and keeps its mask constants in temporaries.
- *
- * @param[in] buf  The buffer to parse.
- * @param[in] i  The index at which to begin.
- * @param[in] max  The size of the buffer.
- *
- * @return the index of the first '"', '\\', control or non-ASCII byte in
- * buf[i..max), or max if there is none.
- */
-__attribute__( ( noinline ) )
-static size_t findStringStop( const char * buf,
-                              size_t i,
-                              size_t max )
-{
-    size_t off = ( size_t ) ( ( ( uintptr_t ) &buf[ i ] ) & ( JW_BYTES - 1U ) );
-    size_t ret = max;
-    bool found = false;
-
-    if( ( off != 0U ) && ( i >= off ) && ( ( max - ( i - off ) ) >= JW_BYTES ) )
+    if (status > 0)
     {
-        /* Unaligned start: load the aligned word holding buf[i] and shift
-         * out the lanes before it (the mask is exact, so they can't leak). */
-        jword_t stop = stringStopMask( loadWord( &buf[ i - off ] ) ) >> ( 8U * off );
-
-        if( stop != 0U )
-        {
-            ret = i + firstSetByte( stop );
-            found = true;
-        }
-
-        i += JW_BYTES - off;
+        *start = i;
     }
 
-    /* Unaligned start too close to either end of the buffer: bytewise. */
-    while( ( found == false ) && ( i < max ) && !isWordAligned_( &buf[ i ] ) )
-    {
-        if( isStringStop_( buf[ i ] ) )
-        {
-            ret = i;
-            found = true;
-        }
-
-        i++;
-    }
-
-    while( ( found == false ) && ( ( max - i ) >= JW_BYTES ) )
-    {
-        jword_t stop = stringStopMask( loadWord( &buf[ i ] ) );
-
-        if( stop != 0U )
-        {
-            ret = i + firstSetByte( stop );
-            found = true;
-        }
-
-        i += JW_BYTES;
-    }
-
-    /* Tail: fewer than a word left. */
-    while( ( found == false ) && ( i < max ) )
-    {
-        if( isStringStop_( buf[ i ] ) )
-        {
-            ret = i;
-            found = true;
-        }
-
-        i++;
-    }
-
-    return ret;
+    return (status > 0) ? true : false;
 }
 
 /**
  * @brief Advance buffer index beyond a double-quoted string.
+ *
+ * The first chars are checked bytewise, then plain content is skipped
+ * 4 bytes at a time.  If the first stop char is the closing quote (a plain
+ * string), that is all; anything else continues in skipStringRest().
  *
  * @param[in] buf  The buffer to parse.
  * @param[in,out] start  The index at which to begin.
@@ -753,42 +796,46 @@ static size_t findStringStop( const char * buf,
  * @return true if a valid string was present;
  * false otherwise.
  */
-static bool skipString( const char * buf,
-                        size_t * start,
-                        size_t max )
+static bool skipString(const char *buf,
+                       size_t *start,
+                       size_t max)
 {
     bool ret = false;
     size_t i = 0;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( ( i < max ) && ( buf[ i ] == '"' ) )
+    if ((i < max) && (buf[i] == '"'))
     {
-        int8_t status = 0;
+        size_t limit = 0U;
 
         i++;
-        status = skipStringChars( buf, &i, scalarLimit_( i, max ), max );
+        limit = scalarLimit_(i, max, STRING_SCALAR_RUN);
 
-        /* Longer strings: jump word-wise to each byte that needs handling
-         * (normally the closing quote) and handle just that char. */
-        while( ( status == 0 ) && ( i < max ) )
+        while ((i < limit) && !isStringStop_(buf[i]))
         {
-            i = findStringStop( buf, i, max );
-
-            if( i < max )
-            {
-                status = skipStringChars( buf, &i, i + 1U, max );
-            }
+            i++;
         }
 
-        ret = ( status > 0 ) ? true : false;
-    }
+        if ((i == limit) && (i < max))
+        {
+            i = findStringStop(buf, i, max);
+        }
 
-    if( ret == true )
-    {
-        *start = i;
+        if (i < max)
+        {
+            if (buf[i] == '"')
+            {
+                *start = i + 1U;
+                ret = true;
+            }
+            else
+            {
+                ret = skipStringRest(buf, start, i, max);
+            }
+        }
     }
 
     return ret;
@@ -804,66 +851,23 @@ static bool skipString( const char * buf,
  * @return true if the sequences are the same;
  * false otherwise
  */
-static bool strnEq( const char * a,
-                    const char * b,
-                    size_t n )
+static bool strnEq(const char *a,
+                   const char *b,
+                   size_t n)
 {
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( a != NULL ) && ( b != NULL ) );
+    coreJSON_ASSERT((a != NULL) && (b != NULL));
 
-    for( i = 0; i < n; i++ )
+    for (i = 0; i < n; i++)
     {
-        if( a[ i ] != b[ i ] )
+        if (a[i] != b[i])
         {
             break;
         }
     }
 
-    return ( i == n ) ? true : false;
-}
-
-/* 4 chars as a 32-bit word from a 4-byte-aligned p (literal compares are
- * 4 chars on any XLEN). */
-static inline uint32_t loadWord32( const char * p )
-{
-    uint32_t w;
-
-    __builtin_memcpy( &w, __builtin_assume_aligned( p, sizeof( w ) ), sizeof( w ) );
-    return w;
-}
-
-/* True if the aligned 32-bit word(s) covering buf[i..i+3] lie inside buf[0..max). */
-static inline bool wordFitsAt( const char * buf,
-                               size_t i,
-                               size_t max )
-{
-    size_t off = ( size_t ) ( ( ( uintptr_t ) &buf[ i ] ) & 3U );
-
-    return ( off == 0U ) ? ( ( max - i ) >= 4U ) :
-           ( ( i >= off ) && ( ( max - ( i - off ) ) >= 8U ) );
-}
-
-/* buf[i..i+3] as a word, built from aligned loads; requires wordFitsAt(). */
-static inline uint32_t loadWordAt( const char * buf,
-                                   size_t i )
-{
-    size_t off = ( size_t ) ( ( ( uintptr_t ) &buf[ i ] ) & 3U );
-    uint32_t w;
-
-    if( off == 0U )
-    {
-        w = loadWord32( &buf[ i ] );
-    }
-    else
-    {
-        const char * p = &buf[ i - off ];
-        uint32_t shift = 8U * ( uint32_t ) off;
-
-        w = ( loadWord32( p ) >> shift ) | ( loadWord32( &p[ 4 ] ) << ( 32U - shift ) );
-    }
-
-    return w;
+    return (i == n) ? true : false;
 }
 
 /**
@@ -878,35 +882,35 @@ static inline uint32_t loadWordAt( const char * buf,
  * @return true if the literal was present;
  * false otherwise.
  */
-static bool skipLiteral( const char * buf,
-                         size_t * start,
-                         size_t max,
-                         const char * literal,
-                         size_t length )
+static bool skipLiteral(const char *buf,
+                        size_t *start,
+                        size_t max,
+                        const char *literal,
+                        size_t length)
 {
     bool ret = false;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
-    coreJSON_ASSERT( literal != NULL );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+    coreJSON_ASSERT(literal != NULL);
 
-    if( ( *start < max ) && ( length <= ( max - *start ) ) )
+    if ((*start < max) && (length <= (max - *start)))
     {
-        if( ( length >= 4U ) && wordFitsAt( buf, *start, max ) )
+        if (length >= 4U)
         {
-            /* Compare the first 4 chars as one word, the rest bytewise. */
+            /* The first 4 chars as one word, the rest bytewise. */
             uint32_t lit;
 
-            __builtin_memcpy( &lit, literal, sizeof( lit ) );
-            ret = ( loadWordAt( buf, *start ) == lit ) &&
-                  strnEq( &buf[ *start + 4U ], &literal[ 4 ], length - 4U );
+            __builtin_memcpy(&lit, literal, sizeof(lit));
+            ret = (loadWordAt(buf, *start, max) == lit) &&
+                  strnEq(&buf[*start + 4U], &literal[4], length - 4U);
         }
         else
         {
-            ret = strnEq( &buf[ *start ], literal, length );
+            ret = strnEq(&buf[*start], literal, length);
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *start += length;
     }
@@ -924,35 +928,35 @@ static bool skipLiteral( const char * buf,
  * @return true if a valid literal was present;
  * false otherwise.
  */
-static bool skipAnyLiteral( const char * buf,
-                            size_t * start,
-                            size_t max )
+static bool skipAnyLiteral(const char *buf,
+                           size_t *start,
+                           size_t max)
 {
     bool ret = false;
 
-#define skipLit_( x ) \
-    ( skipLiteral( buf, start, max, ( x ), ( sizeof( x ) - 1UL ) ) == true )
+#define skipLit_(x) \
+    (skipLiteral(buf, start, max, (x), (sizeof(x) - 1UL)) == true)
 
     /* The first char picks the only literal that can match. */
-    if( *start < max )
+    if (*start < max)
     {
-        switch( buf[ *start ] )
+        switch (buf[*start])
         {
-            case 't':
-                ret = skipLit_( "true" );
-                break;
+        case 't':
+            ret = skipLit_("true");
+            break;
 
-            case 'f':
-                ret = skipLit_( "false" );
-                break;
+        case 'f':
+            ret = skipLit_("false");
+            break;
 
-            case 'n':
-                ret = skipLit_( "null" );
-                break;
+        case 'n':
+            ret = skipLit_("null");
+            break;
 
-            default:
-                ret = false;
-                break;
+        default:
+            ret = false;
+            break;
         }
     }
 
@@ -974,113 +978,51 @@ static bool skipAnyLiteral( const char * buf,
  * @return true if a digit was present;
  * false otherwise.
  */
-/**
- * @brief Finish skipping a long run of digits, 4 per word.
- *
- * @param[in] buf  The buffer to parse.
- * @param[in,out] start  The index the number began at; on success, the
- * index after the last digit.
- * @param[in] i  The index to continue from (buf[*start..i) are digits).
- * @param[in] max  The size of the buffer.
- *
- * @return true if at least one digit was present; false otherwise.
- */
-__attribute__( ( noinline ) )
-static bool skipDigitRun( const char * buf,
-                          size_t * start,
-                          size_t i,
-                          size_t max )
-{
-    bool ret = false;
-
-
-    /* Scalar head up to word alignment. */
-    while( ( i < max ) && isdigit_( buf[ i ] ) && !isWordAligned_( &buf[ i ] ) )
-    {
-        i++;
-    }
-
-    if( ( i < max ) && isdigit_( buf[ i ] ) )
-    {
-        while( ( max - i ) >= JW_BYTES )
-        {
-            jword_t notDigit = notDigitMask( loadWord( &buf[ i ] ) );
-
-            if( notDigit != 0U )
-            {
-                i += firstSetByte( notDigit );
-                break;
-            }
-
-            i += JW_BYTES;
-        }
-
-        /* Scalar tail (fewer than 4 bytes left, or already at a non-digit). */
-        while( ( i < max ) && isdigit_( buf[ i ] ) )
-        {
-            i++;
-        }
-    }
-
-    if( i > *start )
-    {
-        ret = true;
-        *start = i;
-    }
-
-    return ret;
-}
-
-#define MAX_FACTOR    ( MAX_INDEX_VALUE / 10 )
-static bool skipDigits( const char * buf,
-                        size_t * start,
-                        size_t max,
-                        int32_t * outValue )
+#define MAX_FACTOR (MAX_INDEX_VALUE / 10)
+static bool skipDigits(const char *buf,
+                       size_t *start,
+                       size_t max,
+                       int32_t *outValue)
 {
     bool ret = false;
     size_t i = 0U, saveStart = 0U;
     int32_t value = 0;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     saveStart = *start;
 
-    if( outValue == NULL )
+    if (outValue == NULL)
     {
-        /* Validation only: no value needed.  Short numbers are scanned
-         * bytewise; long digit runs continue 4 per word out of line. */
-        size_t limit = 0U;
+        /* Validation only: short numbers bytewise, longer digit runs 4 per
+         * word. */
+        size_t limit = scalarLimit_(saveStart, max, DIGIT_SCALAR_RUN);
 
-        i = *start;
-        limit = scalarLimit_( i, max );
-
-        while( ( i < limit ) && isdigit_( buf[ i ] ) )
+        for (i = saveStart; (i < limit) && isdigit_(buf[i]); i++)
         {
-            i++;
         }
 
-        if( ( i == limit ) && ( i < max ) )
+        if ((i == limit) && (i < max))
         {
-            /* Tail call, so this hot path needs no stack frame. */
-            return skipDigitRun( buf, start, i, max );
+            i = findNotDigit(buf, i, max);
         }
     }
     else
     {
-        for( i = *start; i < max; i++ )
+        for (i = *start; i < max; i++)
         {
-            if( !isdigit_( buf[ i ] ) )
+            if (!isdigit_(buf[i]))
             {
                 break;
             }
 
-            if( value > -1 )
+            if (value > -1)
             {
-                int8_t n = ( int8_t ) hexToInt( buf[ i ] );
+                int8_t n = (int8_t)hexToInt(buf[i]);
 
-                if( value <= MAX_FACTOR )
+                if (value <= MAX_FACTOR)
                 {
-                    value = ( value * 10 ) + n;
+                    value = (value * 10) + n;
                 }
                 else
                 {
@@ -1090,12 +1032,12 @@ static bool skipDigits( const char * buf,
         }
     }
 
-    if( i > saveStart )
+    if (i > saveStart)
     {
         ret = true;
         *start = i;
 
-        if( outValue != NULL )
+        if (outValue != NULL)
         {
             *outValue = value;
         }
@@ -1111,21 +1053,21 @@ static bool skipDigits( const char * buf,
  * @param[in,out] start  The index at which to begin.
  * @param[in] max  The size of the buffer.
  */
-static void skipDecimals( const char * buf,
-                          size_t * start,
-                          size_t max )
+static void skipDecimals(const char *buf,
+                         size_t *start,
+                         size_t max)
 {
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( ( i < max ) && ( buf[ i ] == '.' ) )
+    if ((i < max) && (buf[i] == '.'))
     {
         i++;
 
-        if( skipDigits( buf, &i, max, NULL ) == true )
+        if (skipDigits(buf, &i, max, NULL) == true)
         {
             *start = i;
         }
@@ -1139,26 +1081,26 @@ static void skipDecimals( const char * buf,
  * @param[in,out] start  The index at which to begin.
  * @param[in] max  The size of the buffer.
  */
-static void skipExponent( const char * buf,
-                          size_t * start,
-                          size_t max )
+static void skipExponent(const char *buf,
+                         size_t *start,
+                         size_t max)
 {
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( ( i < max ) && ( ( buf[ i ] == 'e' ) || ( buf[ i ] == 'E' ) ) )
+    if ((i < max) && ((buf[i] == 'e') || (buf[i] == 'E')))
     {
         i++;
 
-        if( ( i < max ) && ( ( buf[ i ] == '-' ) || ( buf[ i ] == '+' ) ) )
+        if ((i < max) && ((buf[i] == '-') || (buf[i] == '+')))
         {
             i++;
         }
 
-        if( skipDigits( buf, &i, max, NULL ) == true )
+        if (skipDigits(buf, &i, max, NULL) == true)
         {
             *start = i;
         }
@@ -1175,23 +1117,23 @@ static void skipExponent( const char * buf,
  * @return true if a valid number was present;
  * false otherwise.
  */
-static bool skipNumber( const char * buf,
-                        size_t * start,
-                        size_t max )
+static bool skipNumber(const char *buf,
+                       size_t *start,
+                       size_t max)
 {
     bool ret = false;
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    if( ( i < max ) && ( buf[ i ] == '-' ) )
+    if ((i < max) && (buf[i] == '-'))
     {
         i++;
     }
 
-    if( i < max )
+    if (i < max)
     {
         /* JSON disallows superfluous leading zeroes, so an
          * initial zero must either be alone, or followed by
@@ -1200,21 +1142,21 @@ static bool skipNumber( const char * buf,
          * Should there be a digit after the zero, that digit
          * will not be skipped by this function, and later parsing
          * will judge this an illegal document. */
-        if( buf[ i ] == '0' )
+        if (buf[i] == '0')
         {
             ret = true;
             i++;
         }
         else
         {
-            ret = skipDigits( buf, &i, max, NULL );
+            ret = skipDigits(buf, &i, max, NULL);
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
-        skipDecimals( buf, &i, max );
-        skipExponent( buf, &i, max );
+        skipDecimals(buf, &i, max);
+        skipExponent(buf, &i, max);
         *start = i;
     }
 
@@ -1231,21 +1173,21 @@ static bool skipNumber( const char * buf,
  * @return true if a scalar value was present;
  * false otherwise.
  */
-static bool skipAnyScalar( const char * buf,
-                           size_t * start,
-                           size_t max )
+static bool skipAnyScalar(const char *buf,
+                          size_t *start,
+                          size_t max)
 {
     bool ret = false;
 
-    if( skipString( buf, start, max ) == true )
+    if (skipString(buf, start, max) == true)
     {
         ret = true;
     }
-    else if( skipAnyLiteral( buf, start, max ) == true )
+    else if (skipAnyLiteral(buf, start, max) == true)
     {
         ret = true;
     }
-    else if( skipNumber( buf, start, max ) == true )
+    else if (skipNumber(buf, start, max) == true)
     {
         ret = true;
     }
@@ -1271,24 +1213,24 @@ static bool skipAnyScalar( const char * buf,
  * @return true if a non-terminal comma was present;
  * false otherwise.
  */
-static bool skipSpaceAndComma( const char * buf,
-                               size_t * start,
-                               size_t max )
+static bool skipSpaceAndComma(const char *buf,
+                              size_t *start,
+                              size_t max)
 {
     bool ret = false;
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
-    skipSpace( buf, start, max );
+    skipSpace(buf, start, max);
     i = *start;
 
-    if( ( i < max ) && ( buf[ i ] == ',' ) )
+    if ((i < max) && (buf[i] == ','))
     {
         i++;
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        if( ( i < max ) && !isCloseBracket_( buf[ i ] ) )
+        if ((i < max) && !isCloseBracket_(buf[i]))
         {
             ret = true;
             *start = i;
@@ -1307,29 +1249,29 @@ static bool skipSpaceAndComma( const char * buf,
  *
  * @note Stops advance if a value is an object or array.
  */
-static bool skipArrayScalars( const char * buf,
-                              size_t * start,
-                              size_t max )
+static bool skipArrayScalars(const char *buf,
+                             size_t *start,
+                             size_t max)
 {
     size_t i = 0U;
     bool ret = true;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    while( i < max )
+    while (i < max)
     {
-        if( skipAnyScalar( buf, &i, max ) != true )
+        if (skipAnyScalar(buf, &i, max) != true)
         {
             break;
         }
 
-        if( skipSpaceAndComma( buf, &i, max ) != true )
+        if (skipSpaceAndComma(buf, &i, max) != true)
         {
             /* After parsing a scalar, we must either have a comma (followed by more content)
              * or be at a closing bracket. If neither, the array is malformed. */
-            if( ( i >= max ) || !isSquareClose_( buf[ i ] ) )
+            if ((i >= max) || !isSquareClose_(buf[i]))
             {
                 ret = false;
             }
@@ -1360,53 +1302,53 @@ static bool skipArrayScalars( const char * buf,
  *
  * @note Stops advance if a value is an object or array.
  */
-static bool skipObjectScalars( const char * buf,
-                               size_t * start,
-                               size_t max )
+static bool skipObjectScalars(const char *buf,
+                              size_t *start,
+                              size_t max)
 {
     size_t i = 0U;
     bool comma = false;
     bool ret = true;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    while( i < max )
+    while (i < max)
     {
-        if( skipString( buf, &i, max ) != true )
+        if (skipString(buf, &i, max) != true)
         {
             ret = false;
             break;
         }
 
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        if( ( i < max ) && ( buf[ i ] != ':' ) )
+        if ((i < max) && (buf[i] != ':'))
         {
             ret = false;
             break;
         }
 
         i++;
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        if( ( i < max ) && isOpenBracket_( buf[ i ] ) )
+        if ((i < max) && isOpenBracket_(buf[i]))
         {
             *start = i;
             break;
         }
 
-        if( skipAnyScalar( buf, &i, max ) != true )
+        if (skipAnyScalar(buf, &i, max) != true)
         {
             ret = false;
             break;
         }
 
-        comma = skipSpaceAndComma( buf, &i, max );
+        comma = skipSpaceAndComma(buf, &i, max);
         *start = i;
 
-        if( comma != true )
+        if (comma != true)
         {
             break;
         }
@@ -1426,41 +1368,41 @@ static bool skipObjectScalars( const char * buf,
  * @return true if a valid scalers were present;
  * false otherwise.
  */
-static bool skipScalars( const char * buf,
-                         size_t * start,
-                         size_t max,
-                         char mode )
+static bool skipScalars(const char *buf,
+                        size_t *start,
+                        size_t max,
+                        char mode)
 {
     size_t i = 0U;
-    bool modeIsOpenBracket = ( bool ) isOpenBracket_( mode );
+    bool modeIsOpenBracket = (bool)isOpenBracket_(mode);
     bool ret = true;
 
     /* assert function may be implemented in macro using a # or ## operator.
      * Using a local variable here to prevent macro replacement is subjected
      * to macro itself. */
-    coreJSON_ASSERT( modeIsOpenBracket != false );
+    coreJSON_ASSERT(modeIsOpenBracket != false);
 
     /* Adding this line to avoid unused variable warning in release mode. */
-    ( void ) modeIsOpenBracket;
+    (void)modeIsOpenBracket;
 
-    skipSpace( buf, start, max );
+    skipSpace(buf, start, max);
 
     i = *start;
 
-    if( i < max )
+    if (i < max)
     {
-        if( mode == '[' )
+        if (mode == '[')
         {
-            if( !isSquareClose_( buf[ i ] ) )
+            if (!isSquareClose_(buf[i]))
             {
-                ret = skipArrayScalars( buf, start, max );
+                ret = skipArrayScalars(buf, start, max);
             }
         }
         else
         {
-            if( !isCurlyClose_( buf[ i ] ) )
+            if (!isCurlyClose_(buf[i]))
             {
-                ret = skipObjectScalars( buf, start, max );
+                ret = skipObjectScalars(buf, start, max);
             }
         }
     }
@@ -1484,91 +1426,90 @@ static bool skipScalars( const char * buf,
  * #JSONPartial if the buffer contents are potentially valid but incomplete.
  */
 #ifndef JSON_MAX_DEPTH
-    #define JSON_MAX_DEPTH    32
+#define JSON_MAX_DEPTH 32
 #endif
-static JSONStatus_t skipCollection( const char * buf,
-                                    size_t * start,
-                                    size_t max )
+static JSONStatus_t skipCollection(const char *buf,
+                                   size_t *start,
+                                   size_t max)
 {
     JSONStatus_t ret = JSONPartial;
-    char c, stack[ JSON_MAX_DEPTH ];
+    char c, stack[JSON_MAX_DEPTH];
     int16_t depth = -1;
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
 
     i = *start;
 
-    while( i < max )
+    while (i < max)
     {
-        c = buf[ i ];
+        c = buf[i];
         i++;
 
-        switch( c )
+        switch (c)
         {
-            case '{':
-            case '[':
-                depth++;
+        case '{':
+        case '[':
+            depth++;
 
-                if( depth >= JSON_MAX_DEPTH )
-                {
-                    ret = JSONMaxDepthExceeded;
-                    break;
-                }
-
-                stack[ depth ] = c;
-
-                if( skipScalars( buf, &i, max, stack[ depth ] ) != true )
-                {
-                    ret = JSONIllegalDocument;
-                }
-
+            if (depth >= JSON_MAX_DEPTH)
+            {
+                ret = JSONMaxDepthExceeded;
                 break;
+            }
 
-            case '}':
-            case ']':
+            stack[depth] = c;
 
-                if( ( depth > 0 ) && ( depth < JSON_MAX_DEPTH ) &&
-                    isMatchingBracket_( stack[ depth ], c ) )
-                {
-                    depth--;
-
-                    if( skipSpaceAndComma( buf, &i, max ) == true )
-                    {
-                        if( skipScalars( buf, &i, max, stack[ depth ] ) != true )
-                        {
-                            ret = JSONIllegalDocument;
-                        }
-                    }
-                    else
-                    {
-                        /* After closing a nested collection, if there is no comma found when calling
-                         * skipSpaceAndComma, then we must be at the end of the parent collection. */
-                        if( ( i < max ) && !isMatchingBracket_( stack[ depth ], buf[ i ] ) )
-                        {
-                            ret = JSONIllegalDocument;
-                        }
-                    }
-
-                    break;
-                }
-
-                ret = ( ( depth == 0 ) && isMatchingBracket_( stack[ depth ], c ) ) ?
-                      JSONSuccess : JSONIllegalDocument;
-                break;
-
-            default:
+            if (skipScalars(buf, &i, max, stack[depth]) != true)
+            {
                 ret = JSONIllegalDocument;
+            }
+
+            break;
+
+        case '}':
+        case ']':
+
+            if ((depth > 0) && (depth < JSON_MAX_DEPTH) &&
+                isMatchingBracket_(stack[depth], c))
+            {
+                depth--;
+
+                if (skipSpaceAndComma(buf, &i, max) == true)
+                {
+                    if (skipScalars(buf, &i, max, stack[depth]) != true)
+                    {
+                        ret = JSONIllegalDocument;
+                    }
+                }
+                else
+                {
+                    /* After closing a nested collection, if there is no comma found when calling
+                     * skipSpaceAndComma, then we must be at the end of the parent collection. */
+                    if ((i < max) && !isMatchingBracket_(stack[depth], buf[i]))
+                    {
+                        ret = JSONIllegalDocument;
+                    }
+                }
+
                 break;
+            }
+
+            ret = ((depth == 0) && isMatchingBracket_(stack[depth], c)) ? JSONSuccess : JSONIllegalDocument;
+            break;
+
+        default:
+            ret = JSONIllegalDocument;
+            break;
         }
 
-        if( ret != JSONPartial )
+        if (ret != JSONPartial)
         {
             break;
         }
     }
 
-    if( ret == JSONSuccess )
+    if (ret == JSONSuccess)
     {
         *start = i;
     }
@@ -1584,43 +1525,43 @@ static JSONStatus_t skipCollection( const char * buf,
  * Verify that the entire buffer contains exactly one scalar
  * or collection within optional whitespace.
  */
-JSONStatus_t JSON_Validate( const char * buf,
-                            size_t max )
+JSONStatus_t JSON_Validate(const char *buf,
+                           size_t max)
 {
     JSONStatus_t ret;
     size_t i = 0U;
 
-    if( buf == NULL )
+    if (buf == NULL)
     {
         ret = JSONNullParameter;
     }
-    else if( max == 0U )
+    else if (max == 0U)
     {
         ret = JSONBadParameter;
     }
     else
     {
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        /** @cond DO_NOT_DOCUMENT */
-        #ifndef JSON_VALIDATE_COLLECTIONS_ONLY
-            if( skipAnyScalar( buf, &i, max ) == true )
-            {
-                ret = JSONSuccess;
-            }
-            else
-        #endif
+/** @cond DO_NOT_DOCUMENT */
+#ifndef JSON_VALIDATE_COLLECTIONS_ONLY
+        if (skipAnyScalar(buf, &i, max) == true)
+        {
+            ret = JSONSuccess;
+        }
+        else
+#endif
         /** @endcond */
         {
-            ret = skipCollection( buf, &i, max );
+            ret = skipCollection(buf, &i, max);
         }
     }
 
-    if( ( ret == JSONSuccess ) && ( i < max ) )
+    if ((ret == JSONSuccess) && (i < max))
     {
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        if( i != max )
+        if (i != max)
         {
             ret = JSONIllegalDocument;
         }
@@ -1647,27 +1588,27 @@ JSONStatus_t JSON_Validate( const char * buf,
  * @return true if a value was present;
  * false otherwise.
  */
-static bool nextValue( const char * buf,
-                       size_t * start,
-                       size_t max,
-                       size_t * value,
-                       size_t * valueLength )
+static bool nextValue(const char *buf,
+                      size_t *start,
+                      size_t max,
+                      size_t *value,
+                      size_t *valueLength)
 {
     bool ret = true;
     size_t i = 0U, valueStart = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
-    coreJSON_ASSERT( ( value != NULL ) && ( valueLength != NULL ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+    coreJSON_ASSERT((value != NULL) && (valueLength != NULL));
 
     i = *start;
     valueStart = i;
 
-    if( skipAnyScalar( buf, &i, max ) == true )
+    if (skipAnyScalar(buf, &i, max) == true)
     {
         *value = valueStart;
         *valueLength = i - valueStart;
     }
-    else if( skipCollection( buf, &i, max ) == JSONSuccess )
+    else if (skipCollection(buf, &i, max) == JSONSuccess)
     {
         *value = valueStart;
         *valueLength = i - valueStart;
@@ -1677,7 +1618,7 @@ static bool nextValue( const char * buf,
         ret = false;
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *start = i;
     }
@@ -1702,25 +1643,25 @@ static bool nextValue( const char * buf,
  * @return true if a key-value pair was present;
  * false otherwise.
  */
-static bool nextKeyValuePair( const char * buf,
-                              size_t * start,
-                              size_t max,
-                              size_t * key,
-                              size_t * keyLength,
-                              size_t * value,
-                              size_t * valueLength )
+static bool nextKeyValuePair(const char *buf,
+                             size_t *start,
+                             size_t max,
+                             size_t *key,
+                             size_t *keyLength,
+                             size_t *value,
+                             size_t *valueLength)
 {
     bool ret = true;
     size_t i = 0U, keyStart = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( max > 0U ) );
-    coreJSON_ASSERT( ( key != NULL ) && ( keyLength != NULL ) );
-    coreJSON_ASSERT( ( value != NULL ) && ( valueLength != NULL ) );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+    coreJSON_ASSERT((key != NULL) && (keyLength != NULL));
+    coreJSON_ASSERT((value != NULL) && (valueLength != NULL));
 
     i = *start;
     keyStart = i;
 
-    if( skipString( buf, &i, max ) == true )
+    if (skipString(buf, &i, max) == true)
     {
         *key = keyStart + 1U;
         *keyLength = i - keyStart - 2U;
@@ -1730,14 +1671,14 @@ static bool nextKeyValuePair( const char * buf,
         ret = false;
     }
 
-    if( ret == true )
+    if (ret == true)
     {
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        if( ( i < max ) && ( buf[ i ] == ':' ) )
+        if ((i < max) && (buf[i] == ':'))
         {
             i++;
-            skipSpace( buf, &i, max );
+            skipSpace(buf, &i, max);
         }
         else
         {
@@ -1745,12 +1686,12 @@ static bool nextKeyValuePair( const char * buf,
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
-        ret = nextValue( buf, &i, max, value, valueLength );
+        ret = nextValue(buf, &i, max, value, valueLength);
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *start = i;
     }
@@ -1775,50 +1716,50 @@ static bool nextKeyValuePair( const char * buf,
  *
  * @note Parsing stops upon finding a match.
  */
-static bool objectSearch( const char * buf,
-                          size_t max,
-                          const char * query,
-                          size_t queryLength,
-                          size_t * outValue,
-                          size_t * outValueLength )
+static bool objectSearch(const char *buf,
+                         size_t max,
+                         const char *query,
+                         size_t queryLength,
+                         size_t *outValue,
+                         size_t *outValueLength)
 {
     bool ret = false;
 
     size_t i = 0U, key = 0U, keyLength = 0U, value = 0U, valueLength = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( query != NULL ) );
-    coreJSON_ASSERT( ( outValue != NULL ) && ( outValueLength != NULL ) );
+    coreJSON_ASSERT((buf != NULL) && (query != NULL));
+    coreJSON_ASSERT((outValue != NULL) && (outValueLength != NULL));
 
-    skipSpace( buf, &i, max );
+    skipSpace(buf, &i, max);
 
-    if( ( i < max ) && ( buf[ i ] == '{' ) )
+    if ((i < max) && (buf[i] == '{'))
     {
         i++;
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        while( i < max )
+        while (i < max)
         {
-            if( nextKeyValuePair( buf, &i, max, &key, &keyLength,
-                                  &value, &valueLength ) != true )
+            if (nextKeyValuePair(buf, &i, max, &key, &keyLength,
+                                 &value, &valueLength) != true)
             {
                 break;
             }
 
-            if( ( queryLength == keyLength ) &&
-                ( strnEq( query, &buf[ key ], keyLength ) == true ) )
+            if ((queryLength == keyLength) &&
+                (strnEq(query, &buf[key], keyLength) == true))
             {
                 ret = true;
                 break;
             }
 
-            if( skipSpaceAndComma( buf, &i, max ) != true )
+            if (skipSpaceAndComma(buf, &i, max) != true)
             {
                 break;
             }
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *outValue = value;
         *outValueLength = valueLength;
@@ -1843,41 +1784,41 @@ static bool objectSearch( const char * buf,
  *
  * @note Parsing stops upon finding a match.
  */
-static bool arraySearch( const char * buf,
-                         size_t max,
-                         uint32_t queryIndex,
-                         size_t * outValue,
-                         size_t * outValueLength )
+static bool arraySearch(const char *buf,
+                        size_t max,
+                        uint32_t queryIndex,
+                        size_t *outValue,
+                        size_t *outValueLength)
 {
     bool ret = false;
     size_t i = 0U, value = 0U, valueLength = 0U;
     uint32_t currentIndex = 0U;
 
-    coreJSON_ASSERT( buf != NULL );
-    coreJSON_ASSERT( ( outValue != NULL ) && ( outValueLength != NULL ) );
+    coreJSON_ASSERT(buf != NULL);
+    coreJSON_ASSERT((outValue != NULL) && (outValueLength != NULL));
 
-    skipSpace( buf, &i, max );
+    skipSpace(buf, &i, max);
 
-    if( ( i < max ) && ( buf[ i ] == '[' ) )
+    if ((i < max) && (buf[i] == '['))
     {
         i++;
-        skipSpace( buf, &i, max );
+        skipSpace(buf, &i, max);
 
-        while( i < max )
+        while (i < max)
         {
-            if( nextValue( buf, &i, max, &value, &valueLength ) != true )
+            if (nextValue(buf, &i, max, &value, &valueLength) != true)
             {
                 break;
             }
 
-            if( currentIndex == queryIndex )
+            if (currentIndex == queryIndex)
             {
                 ret = true;
                 break;
             }
 
-            if( ( skipSpaceAndComma( buf, &i, max ) != true ) ||
-                ( currentIndex == UINT32_MAX ) )
+            if ((skipSpaceAndComma(buf, &i, max) != true) ||
+                (currentIndex == UINT32_MAX))
             {
                 break;
             }
@@ -1886,7 +1827,7 @@ static bool arraySearch( const char * buf,
         }
     }
 
-    if( ret == true )
+    if (ret == true)
     {
         *outValue = value;
         *outValueLength = valueLength;
@@ -1910,30 +1851,30 @@ static bool arraySearch( const char * buf,
  * false otherwise.
  */
 #ifndef JSON_QUERY_KEY_SEPARATOR
-    #define JSON_QUERY_KEY_SEPARATOR    '.'
+#define JSON_QUERY_KEY_SEPARATOR '.'
 #endif
-#define isSeparator_( x )    ( ( x ) == JSON_QUERY_KEY_SEPARATOR )
-static bool skipQueryPart( const char * buf,
-                           size_t * start,
-                           size_t max,
-                           size_t * outLength )
+#define isSeparator_(x) ((x) == JSON_QUERY_KEY_SEPARATOR)
+static bool skipQueryPart(const char *buf,
+                          size_t *start,
+                          size_t max,
+                          size_t *outLength)
 {
     bool ret = false;
     size_t i = 0U;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( start != NULL ) && ( outLength != NULL ) );
-    coreJSON_ASSERT( max > 0U );
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (outLength != NULL));
+    coreJSON_ASSERT(max > 0U);
 
     i = *start;
 
-    while( ( i < max ) &&
-           !isSeparator_( buf[ i ] ) &&
-           !isSquareOpen_( buf[ i ] ) )
+    while ((i < max) &&
+           !isSeparator_(buf[i]) &&
+           !isSquareOpen_(buf[i]))
     {
         i++;
     }
 
-    if( i > *start )
+    if (i > *start)
     {
         ret = true;
         *outLength = i - *start;
@@ -1960,33 +1901,33 @@ static bool skipQueryPart( const char * buf,
  *
  * @note Parsing stops upon finding a match.
  */
-static JSONStatus_t multiSearch( const char * buf,
-                                 size_t max,
-                                 const char * query,
-                                 size_t queryLength,
-                                 size_t * outValue,
-                                 size_t * outValueLength )
+static JSONStatus_t multiSearch(const char *buf,
+                                size_t max,
+                                const char *query,
+                                size_t queryLength,
+                                size_t *outValue,
+                                size_t *outValueLength)
 {
     JSONStatus_t ret = JSONSuccess;
     size_t i = 0U, start = 0U, queryStart = 0U, value = 0U, length = max;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( query != NULL ) );
-    coreJSON_ASSERT( ( outValue != NULL ) && ( outValueLength != NULL ) );
-    coreJSON_ASSERT( ( max > 0U ) && ( queryLength > 0U ) );
+    coreJSON_ASSERT((buf != NULL) && (query != NULL));
+    coreJSON_ASSERT((outValue != NULL) && (outValueLength != NULL));
+    coreJSON_ASSERT((max > 0U) && (queryLength > 0U));
 
-    while( i < queryLength )
+    while (i < queryLength)
     {
         bool found = false;
 
-        if( isSquareOpen_( query[ i ] ) )
+        if (isSquareOpen_(query[i]))
         {
             int32_t queryIndex = -1;
             i++;
 
-            ( void ) skipDigits( query, &i, queryLength, &queryIndex );
+            (void)skipDigits(query, &i, queryLength, &queryIndex);
 
-            if( ( queryIndex < 0 ) ||
-                ( i >= queryLength ) || !isSquareClose_( query[ i ] ) )
+            if ((queryIndex < 0) ||
+                (i >= queryLength) || !isSquareClose_(query[i]))
             {
                 ret = JSONBadParameter;
                 break;
@@ -1994,7 +1935,7 @@ static JSONStatus_t multiSearch( const char * buf,
 
             i++;
 
-            found = arraySearch( &buf[ start ], length, ( uint32_t ) queryIndex, &value, &length );
+            found = arraySearch(&buf[start], length, (uint32_t)queryIndex, &value, &length);
         }
         else
         {
@@ -2002,18 +1943,18 @@ static JSONStatus_t multiSearch( const char * buf,
 
             queryStart = i;
 
-            if( ( skipQueryPart( query, &i, queryLength, &keyLength ) != true ) ||
+            if ((skipQueryPart(query, &i, queryLength, &keyLength) != true) ||
                 /* catch an empty key part or a trailing separator */
-                ( i == ( queryLength - 1U ) ) )
+                (i == (queryLength - 1U)))
             {
                 ret = JSONBadParameter;
                 break;
             }
 
-            found = objectSearch( &buf[ start ], length, &query[ queryStart ], keyLength, &value, &length );
+            found = objectSearch(&buf[start], length, &query[queryStart], keyLength, &value, &length);
         }
 
-        if( found == false )
+        if (found == false)
         {
             ret = JSONNotFound;
             break;
@@ -2021,13 +1962,13 @@ static JSONStatus_t multiSearch( const char * buf,
 
         start += value;
 
-        if( ( i < queryLength ) && isSeparator_( query[ i ] ) )
+        if ((i < queryLength) && isSeparator_(query[i]))
         {
             i++;
         }
     }
 
-    if( ret == JSONSuccess )
+    if (ret == JSONSuccess)
     {
         *outValue = start;
         *outValueLength = length;
@@ -2044,39 +1985,39 @@ static JSONStatus_t multiSearch( const char * buf,
  *
  * @return an enum of JSONTypes_t
  */
-static JSONTypes_t getType( char c )
+static JSONTypes_t getType(char c)
 {
     JSONTypes_t t;
 
-    switch( c )
+    switch (c)
     {
-        case '"':
-            t = JSONString;
-            break;
+    case '"':
+        t = JSONString;
+        break;
 
-        case '{':
-            t = JSONObject;
-            break;
+    case '{':
+        t = JSONObject;
+        break;
 
-        case '[':
-            t = JSONArray;
-            break;
+    case '[':
+        t = JSONArray;
+        break;
 
-        case 't':
-            t = JSONTrue;
-            break;
+    case 't':
+        t = JSONTrue;
+        break;
 
-        case 'f':
-            t = JSONFalse;
-            break;
+    case 'f':
+        t = JSONFalse;
+        break;
 
-        case 'n':
-            t = JSONNull;
-            break;
+    case 'n':
+        t = JSONNull;
+        break;
 
-        default:
-            t = JSONNumber;
-            break;
+    default:
+        t = JSONNumber;
+        break;
     }
 
     return t;
@@ -2087,45 +2028,45 @@ static JSONTypes_t getType( char c )
 /**
  * See core_json.h for docs.
  */
-JSONStatus_t JSON_SearchConst( const char * buf,
-                               size_t max,
-                               const char * query,
-                               size_t queryLength,
-                               const char ** outValue,
-                               size_t * outValueLength,
-                               JSONTypes_t * outType )
+JSONStatus_t JSON_SearchConst(const char *buf,
+                              size_t max,
+                              const char *query,
+                              size_t queryLength,
+                              const char **outValue,
+                              size_t *outValueLength,
+                              JSONTypes_t *outType)
 {
     JSONStatus_t ret;
     size_t value = 0U;
 
-    if( ( buf == NULL ) || ( query == NULL ) ||
-        ( outValue == NULL ) || ( outValueLength == NULL ) )
+    if ((buf == NULL) || (query == NULL) ||
+        (outValue == NULL) || (outValueLength == NULL))
     {
         ret = JSONNullParameter;
     }
-    else if( ( max == 0U ) || ( queryLength == 0U ) )
+    else if ((max == 0U) || (queryLength == 0U))
     {
         ret = JSONBadParameter;
     }
     else
     {
-        ret = multiSearch( buf, max, query, queryLength, &value, outValueLength );
+        ret = multiSearch(buf, max, query, queryLength, &value, outValueLength);
     }
 
-    if( ret == JSONSuccess )
+    if (ret == JSONSuccess)
     {
-        JSONTypes_t t = getType( buf[ value ] );
+        JSONTypes_t t = getType(buf[value]);
 
-        if( t == JSONString )
+        if (t == JSONString)
         {
             /* strip the surrounding quotes */
             value++;
             *outValueLength -= 2U;
         }
 
-        *outValue = &buf[ value ];
+        *outValue = &buf[value];
 
-        if( outType != NULL )
+        if (outType != NULL)
         {
             *outType = t;
         }
@@ -2137,18 +2078,18 @@ JSONStatus_t JSON_SearchConst( const char * buf,
 /**
  * See core_json.h for docs.
  */
-JSONStatus_t JSON_SearchT( char * buf,
-                           size_t max,
-                           const char * query,
-                           size_t queryLength,
-                           char ** outValue,
-                           size_t * outValueLength,
-                           JSONTypes_t * outType )
+JSONStatus_t JSON_SearchT(char *buf,
+                          size_t max,
+                          const char *query,
+                          size_t queryLength,
+                          char **outValue,
+                          size_t *outValueLength,
+                          JSONTypes_t *outType)
 {
     /* MISRA Ref 11.3.1 [Pointer conversion] */
     /* More details at: https://github.com/FreeRTOS/coreJSON/blob/main/MISRA.md#rule-113 */
     /* coverity[misra_c_2012_rule_11_3_violation] */
-    return JSON_SearchConst( ( const char * ) buf, max, query, queryLength, ( const char ** ) outValue, outValueLength, outType );
+    return JSON_SearchConst((const char *)buf, max, query, queryLength, (const char **)outValue, outValueLength, outType);
 }
 
 /** @cond DO_NOT_DOCUMENT */
@@ -2169,53 +2110,53 @@ JSONStatus_t JSON_SearchT( char * buf,
  * #JSONIllegalDocument if the buffer does not begin with '[' or '{';
  * #JSONNotFound if there are no further values in the collection.
  */
-static JSONStatus_t iterate( const char * buf,
-                             size_t max,
-                             size_t * start,
-                             size_t * next,
-                             size_t * outKey,
-                             size_t * outKeyLength,
-                             size_t * outValue,
-                             size_t * outValueLength )
+static JSONStatus_t iterate(const char *buf,
+                            size_t max,
+                            size_t *start,
+                            size_t *next,
+                            size_t *outKey,
+                            size_t *outKeyLength,
+                            size_t *outValue,
+                            size_t *outValueLength)
 {
     JSONStatus_t ret = JSONNotFound;
     bool found = false;
 
-    coreJSON_ASSERT( ( buf != NULL ) && ( max > 0U ) );
-    coreJSON_ASSERT( ( start != NULL ) && ( next != NULL ) );
-    coreJSON_ASSERT( ( outKey != NULL ) && ( outKeyLength != NULL ) );
-    coreJSON_ASSERT( ( outValue != NULL ) && ( outValueLength != NULL ) );
+    coreJSON_ASSERT((buf != NULL) && (max > 0U));
+    coreJSON_ASSERT((start != NULL) && (next != NULL));
+    coreJSON_ASSERT((outKey != NULL) && (outKeyLength != NULL));
+    coreJSON_ASSERT((outValue != NULL) && (outValueLength != NULL));
 
-    if( *start < max )
+    if (*start < max)
     {
-        switch( buf[ *start ] )
+        switch (buf[*start])
         {
-            case '[':
-                found = nextValue( buf, next, max, outValue, outValueLength );
+        case '[':
+            found = nextValue(buf, next, max, outValue, outValueLength);
 
-                if( found == true )
-                {
-                    *outKey = 0;
-                    *outKeyLength = 0;
-                }
+            if (found == true)
+            {
+                *outKey = 0;
+                *outKeyLength = 0;
+            }
 
-                break;
+            break;
 
-            case '{':
-                found = nextKeyValuePair( buf, next, max, outKey, outKeyLength,
-                                          outValue, outValueLength );
-                break;
+        case '{':
+            found = nextKeyValuePair(buf, next, max, outKey, outKeyLength,
+                                     outValue, outValueLength);
+            break;
 
-            default:
-                ret = JSONIllegalDocument;
-                break;
+        default:
+            ret = JSONIllegalDocument;
+            break;
         }
     }
 
-    if( found == true )
+    if (found == true)
     {
         ret = JSONSuccess;
-        ( void ) skipSpaceAndComma( buf, next, max );
+        (void)skipSpaceAndComma(buf, next, max);
     }
 
     return ret;
@@ -2226,52 +2167,52 @@ static JSONStatus_t iterate( const char * buf,
 /**
  * See core_json.h for docs.
  */
-JSONStatus_t JSON_Iterate( const char * buf,
-                           size_t max,
-                           size_t * start,
-                           size_t * next,
-                           JSONPair_t * outPair )
+JSONStatus_t JSON_Iterate(const char *buf,
+                          size_t max,
+                          size_t *start,
+                          size_t *next,
+                          JSONPair_t *outPair)
 {
     JSONStatus_t ret;
     size_t key = 0U, keyLength = 0U, value = 0U, valueLength = 0U;
 
-    if( ( buf == NULL ) || ( start == NULL ) || ( next == NULL ) ||
-        ( outPair == NULL ) )
+    if ((buf == NULL) || (start == NULL) || (next == NULL) ||
+        (outPair == NULL))
     {
         ret = JSONNullParameter;
     }
-    else if( ( max == 0U ) || ( *start >= max ) || ( *next > max ) )
+    else if ((max == 0U) || (*start >= max) || (*next > max))
     {
         ret = JSONBadParameter;
     }
     else
     {
-        skipSpace( buf, start, max );
+        skipSpace(buf, start, max);
 
-        if( *next <= *start )
+        if (*next <= *start)
         {
             *next = *start + 1U;
-            skipSpace( buf, next, max );
+            skipSpace(buf, next, max);
         }
 
-        ret = iterate( buf, max, start, next, &key, &keyLength,
-                       &value, &valueLength );
+        ret = iterate(buf, max, start, next, &key, &keyLength,
+                      &value, &valueLength);
     }
 
-    if( ret == JSONSuccess )
+    if (ret == JSONSuccess)
     {
-        JSONTypes_t t = getType( buf[ value ] );
+        JSONTypes_t t = getType(buf[value]);
 
-        if( t == JSONString )
+        if (t == JSONString)
         {
             /* strip the surrounding quotes */
             value++;
             valueLength -= 2U;
         }
 
-        outPair->key = ( key == 0U ) ? NULL : &buf[ key ];
+        outPair->key = (key == 0U) ? NULL : &buf[key];
         outPair->keyLength = keyLength;
-        outPair->value = &buf[ value ];
+        outPair->value = &buf[value];
         outPair->valueLength = valueLength;
         outPair->jsonType = t;
     }
