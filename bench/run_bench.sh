@@ -1,11 +1,15 @@
 #!/bin/bash
-# Build a target's variants, run each under QEMU and report instructions +
-# estimated riscv_cpu cycles (see tools/cycles.py).
-# The exec trace is streamed straight into cycles.py, so nothing large is
-# written to disk.
+# Build a target's variants and run each one.
+#   qemu (default): under QEMU, reporting instructions + estimated riscv_cpu
+#     cycles (see tools/cycles.py).  The exec trace is streamed straight into
+#     cycles.py, so nothing large is written to disk.
+#   core: on the riscv_cpu RTL in Verilator, like ../program_compile.sh +
+#     ../verilog_test.sh: each variant's program_hex.txt is copied to
+#     $CPU_DIR (default ../../riscv_cpu) and the testbench's output is shown.
 #
-# Usage: [EXTRA=-D...] [PAYLOAD=file] ./run_bench.sh TARGET|all [ITERS] [VARIANT...]
-#   e.g. ./run_bench.sh corejson          all variants, 1 iteration
+# Usage: [EXTRA=-D...] [PAYLOAD=file] [CPU_DIR=dir] ./run_bench.sh TARGET|all [qemu|core] [ITERS] [VARIANT...]
+#   e.g. ./run_bench.sh corejson          all variants, 1 iteration, QEMU
+#        ./run_bench.sh corejson core     the same on the core
 #        PAYLOAD=payload_iot.json ./run_bench.sh jsmn   another payload of the target
 #        ./run_bench.sh libb64 5 base b   two variants, 5 iterations
 set -eo pipefail
@@ -19,16 +23,40 @@ if [ "$TARGET" = all ]; then
   exit $status
 fi
 if [ -z "$TARGET" ] || [ ! -f "targets/$TARGET/bench.conf" ]; then
-  echo "usage: ./run_bench.sh TARGET|all [ITERS] [VARIANT...]   targets: $(ls targets | tr '\n' ' ')" >&2
+  echo "usage: ./run_bench.sh TARGET|all [qemu|core] [ITERS] [VARIANT...]   targets: $(ls targets | tr '\n' ' ')" >&2
   exit 1
 fi
+RUNNER=qemu
+case $1 in qemu|core) RUNNER=$1; shift ;; esac
 ITERS=${1:-1}
 shift || true
 
-EXTRA="-DITERS=$ITERS $EXTRA" bash build.sh "$TARGET" "$@" > /dev/null
+EXTRA="-DITERS=$ITERS $EXTRA" RUNNER=$RUNNER bash build.sh "$TARGET" "$@" > /dev/null
 OUT=build/$TARGET
+[ $RUNNER = core ] && OUT=build/core/$TARGET
 NBYTES=$(sed -n 's/^#define PAYLOAD_LEN \([0-9]*\)$/\1/p' "$OUT/payload.h")
-echo "$TARGET: $NBYTES-byte payload, $ITERS iteration(s)"
+echo "$TARGET: $NBYTES-byte payload, $ITERS iteration(s), on $RUNNER"
+
+if [ $RUNNER = core ]; then
+  CPU_DIR=${CPU_DIR:-../../riscv_cpu}
+  if [ ! -f "$CPU_DIR/files.f" ]; then
+    echo "run_bench.sh: no riscv_cpu checkout at $CPU_DIR (set CPU_DIR)" >&2
+    exit 1
+  fi
+  CPU_DIR=$(cd "$CPU_DIR" && pwd)
+  # Build the simulator once (as ../verilog_test.sh); each variant only swaps program_hex.txt.
+  (cd "$CPU_DIR" && verilator --binary --timing --top-module testbench -f files.f --trace > /dev/null)
+  status=0
+  for v in $(cat "$OUT/variants"); do
+    elf=$OUT/$v.elf
+    addr() { riscv64-unknown-elf-nm "$elf" | awk -v s="$1" '$3 == s { print "0x" $1 }'; }
+    echo "$elf: $(wc -l < "$OUT/$v.hex") words; bench_begin $(addr bench_begin), bench_end $(addr bench_end)," \
+         "result (0 = pass) stored at $(addr bench_result)"
+    cp "$OUT/$v.hex" "$CPU_DIR/program_hex.txt"
+    (cd "$CPU_DIR" && ./obj_dir/Vtestbench) 2>&1 | sed 's/^/  /' || { echo "  ^ FAILED: simulator exit ${PIPESTATUS[0]}"; status=1; }
+  done
+  exit $status
+fi
 
 status=0
 for v in $(cat "$OUT/variants"); do
