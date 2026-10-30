@@ -10,7 +10,18 @@ several *variants* of its source, so an edited copy can be compared with the ori
 ./run_bench.sh all                 # every target
 ./build.sh picohttpparser          # build only: build/picohttpparser/<variant>.elf
 PAYLOAD=payload_iot.json ./run_bench.sh jsmn   # another payload file of the target
+./run_bench.sh corejson core       # on the riscv_cpu RTL instead of QEMU (see below)
 ```
+
+`qemu` (the default) runs under QEMU and estimates cycles with `tools/cycles.py`.
+`core` builds for the riscv_cpu core (code at address 0, `common/linker_core.ld`,
+`common/crt0_core.S`), writes each variant as `build/core/TARGET/VARIANT.hex`, copies it
+to `$CPU_DIR/program_hex.txt` (default `../../riscv_cpu`, next to this repo) and runs the
+Verilator testbench like `../verilog_test.sh`, printing its output. The simulator is
+built once per run. `main`'s result (0 = pass) is stored at `bench_result`; the
+addresses of `bench_begin`/`bench_end` (the timed region) are printed per variant.
+`sp` is left as the core resets it, as with `../start.s`; set `CORE_STACK_TOP=0x...`
+to initialise it.
 
 A variant that fails (parser rejected the payload, wrong round-trip result) is
 reported as `FAILED`; the others still run.
