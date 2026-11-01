@@ -50,6 +50,15 @@ module alu import constants::*; (
         //         end
         //     end
         // end
+        ALU_MUL: result = input1 * input2;
+        ALU_TCOR: begin
+            for (int i = 0; i < 4; i++) begin
+                result[i] = (((input2[15:8] >= 8'(input1 >> (i*8))) && (input2[7:0] <= 8'(input1 >> (i*8)))) || (input2[31:24] == 8'(input1 >> (i*8))) || (input2[23:16] == 8'(input1 >> (i*8))));
+            end
+        end
+        ALU_BASE64_DEC: result = {8'b0, input1[29:24], input1[21:16], input1[13:8], input1[5:0]};
+        ALU_HEX_TO_BIN: result = {16'b0, input1[27:24], input1[19:16], input1[11:8], input1[3:0]};
+        ALU_MAC10: result = 32'(input1 * 10) + 32'(input2[3:0]);
         // ALU_SEXT_H: result = {{16{input1[15]}}, input1[15:0]};
         ALU_ORC_B: result = {{8{|input1[31:24]}}, {8{|input1[23:16]}}, {8{|input1[15:8]}}, {8{|input1[7:0]}}};
         default: ;

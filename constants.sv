@@ -7,7 +7,8 @@ package constants;
                JALR = 7'b1100111, //jump & link (register + offset)
                LUI = 7'b0110111, //load upper immediate
                AUIPC = 7'b0010111, //add upper immediate to PC
-               JAL = 7'b1101111; //jump & link (immediate)
+               JAL = 7'b1101111, //jump & link (immediate)
+               CUSTOM_0 = 7'b0001011;
 
     typedef enum logic [2:0] {
         WRITEBACK_NONE,
@@ -75,8 +76,8 @@ package constants;
         // ALU_ANDN,
         // ALU_ORN,
         // ALU_XNOR,
-        ALU_CLZ,
-        // ALU_CTZ,
+        //ALU_CLZ,
+        ALU_CTZ,
         // ALU_CPOP,
         // ALU_MAX,
         // ALU_MAXU,
@@ -88,7 +89,7 @@ package constants;
         // ALU_ROL,
         // ALU_ROR,
         // ALU_RORI,
-        ALU_ORC_B
+        ALU_ORC_B,
         // ALU_REV8,
         //ZBS extension
         // ALU_BCLR,
@@ -98,7 +99,14 @@ package constants;
         // ALU_BINV,
         // ALU_BINVI,
         // ALU_BSET,
-        // ALU_BSETI
+        // ALU_BSETI,
+        // M extension
+        ALU_MUL,
+        // CUSTOM INSTRUCTIONS
+        ALU_TCOR,
+        ALU_BASE64_DEC,
+        ALU_HEX_TO_BIN,
+        ALU_MAC10
     } alu_op_enum;
 
     typedef enum logic [2:0] {

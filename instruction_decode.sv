@@ -148,6 +148,20 @@ module instruction_decode import constants::*; (
                 writeback_type = WRITEBACK_PC4;
                 imm_type = IMM_J;
             end
+            CUSTOM_0: begin
+                reg_write = 1;
+                writeback_type = WRITEBACK_ALU;
+                case (funct7)
+                    7'b0000000: begin
+                        case (funct3)
+                            3'b000: alu_op = ALU_TCOR;
+                            3'b001: alu_op = ALU_BASE64_DEC; 
+                            default:;
+                        endcase
+                    end
+                    default:;
+                endcase
+            end
             default: ;
         endcase
     end
