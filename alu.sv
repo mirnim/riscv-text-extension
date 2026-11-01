@@ -27,6 +27,7 @@ module alu import constants::*; (
         // ALU_SH2ADD: result = (input1 << 2) + input2;
         // ALU_SH3ADD: result = (input1 << 3) + input2;
         // ALU_CLZ: begin
+        //     result = 32;
         //     for (i = 31; i >= 0; i = i-1) begin
         //         if (input1[i]) begin
         //             result = 32-i;
@@ -49,7 +50,8 @@ module alu import constants::*; (
         //         end
         //     end
         // end
-        
+        // ALU_SEXT_H: result = {{16{input1[15]}}, input1[15:0]};
+        ALU_ORC_B: result = {{8{|input1[31:24]}}, {8{|input1[23:16]}}, {8{|input1[15:8]}}, {8{|input1[7:0]}}};
         default: ;
         endcase
     end
