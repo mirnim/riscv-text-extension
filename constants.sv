@@ -104,8 +104,9 @@ package constants;
         ALU_MUL,
         // CUSTOM INSTRUCTIONS
         ALU_TCOR,
-        ALU_BASE64_DEC,
-        ALU_HEX_TO_BIN,
+        ALU_TCORL,
+        ALU_PACK_6,
+        ALU_PACK_4,
         ALU_MAC10
     } alu_op_enum;
 

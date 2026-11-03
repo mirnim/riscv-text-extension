@@ -8,7 +8,7 @@ module data_memory(
     output logic [31:0] read_data    
 );
     logic [31:0] mem [0:4095];
-
+    initial $readmemh("program_hex.txt", mem);
     assign read_data = mem[(address[13:2])];
 
     always_ff @(posedge clk) begin
