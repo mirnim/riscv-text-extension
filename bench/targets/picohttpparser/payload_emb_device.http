@@ -1,0 +1,8 @@
+POST /v1/devices/esp32-c3-a1b2c3/telemetry HTTP/1.1
+Host: api.example.com
+User-Agent: esp-idf/5.2 esp32c3
+Content-Type: application/json
+Content-Length: 142
+Authorization: Bearer eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJlc3AzMi1jMy1hMWIyYzMifQ.k3Jx9
+Connection: keep-alive
+

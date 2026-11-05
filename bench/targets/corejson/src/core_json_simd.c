@@ -495,7 +495,7 @@ static uint8_t hexToInt(char c)
  * @brief Convert four hexadecimal characters, packed in a word, to an integer.
  *
  * @param[in] x  The characters; lane 0 is the most significant digit.
- * @param[out] outValue  The value, written only on success.
+ * @param[out] outValue  The value of the hex digits, written only on success.
  *
  * @return true if all four lanes are hex digits; false otherwise.
  */
@@ -520,7 +520,7 @@ static bool hexWordToInt(uint32_t x,
             /* Pairs: lane 0 = (n0 << 4) | n1, lane 2 = (n2 << 4) | n3. */
             uint32_t pairs = ((n << 4) | (n >> 8)) & 0x00FF00FFU;
 
-            *outValue = (uint16_t)(((pairs & 0xFFU) << 8) | (pairs >> 16));
+            *outValue = (uint16_t)((pairs << 8) | (pairs >> 16));
             ret = true;
         }
     }

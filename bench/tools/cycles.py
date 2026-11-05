@@ -12,6 +12,9 @@ Timing model, taken from riscv_cpu's RTL:
     rd matches its raw rs1/rs2 *fields* is in EX or MEM, i.e. it can enter EX
     no earlier than 3 cycles after the load did. The fields are compared for
     every opcode, so I-type immediates can cause false stalls too.
+  * The core's custom-0 instructions (TCOR, PACK6, PACK4, MAC10) are 1-cycle
+    ALU ops. QEMU traps on them and common/crt0.S emulates them; the trace of
+    that emulator (__insn_emu_start..__insn_emu_end) is not counted.
 """
 import re, sys, bisect, subprocess, collections
 
@@ -42,6 +45,7 @@ for line in subprocess.check_output(["riscv64-unknown-elf-objdump", "-d", elf], 
 
 rx = re.compile(r"Trace \d+: 0x[0-9a-f]+ \[[0-9a-f]+/([0-9a-f]+)/")
 begin, end = by_name["bench_begin"], by_name["bench_end"]
+emu_lo, emu_hi = by_name.get("__insn_emu_start", 0), by_name.get("__insn_emu_end", 0)
 
 t = -1                     # cycle in which the previous instruction entered EX
 ready = [0] * 32           # earliest EX cycle for a reader of each load rd
@@ -54,6 +58,7 @@ for line in (sys.stdin if log == "-" else open(log)):
     m = rx.match(line)
     if not m: continue
     pc = int(m.group(1), 16)
+    if emu_lo <= pc < emu_hi: continue          # emulating a custom instruction
     if pc == begin: active = True
     elif pc == end: active = False
     if not active: continue
