@@ -8,4 +8,5 @@
 *.asm
 *.out
 *.png
+program_hex.mi
 program_hex.txt
