@@ -106,8 +106,7 @@ package constants;
         ALU_TCOR,
         ALU_TCORL,
         ALU_PACK_6,
-        ALU_PACK_4,
-        ALU_MAC10
+        ALU_UTF8_VAL
     } alu_op_enum;
 
     typedef enum logic [2:0] {

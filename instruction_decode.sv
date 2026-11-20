@@ -155,10 +155,9 @@ module instruction_decode import constants::*; (
                     7'b0000000: begin
                         case (funct3)
                             3'b000: alu_op = ALU_TCOR;
-                            3'b001: alu_op = ALU_PACK_6;
-                            3'b010: alu_op = ALU_PACK_4;
-                            3'b011: alu_op = ALU_MAC10;
-                            3'b100: alu_op = ALU_TCORL;
+                            3'b001: alu_op = ALU_TCORL;
+                            3'b010: alu_op = ALU_PACK6;
+                            3'b011: alu_op = ALU_UTF8_SEQ;
                             default:;
                         endcase
                     end
