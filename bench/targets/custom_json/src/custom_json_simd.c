@@ -1,7 +1,8 @@
-/* custom_json on plain RV32I: the same engine as custom_json_insn.c, with
- * the word classification done by SWAR ("SIMD within a register").  Each
- * class is an exact 0x80-per-lane mask (no carries between lanes), folded
- * to a 4-bit lane mask; the next set bit is found without ctz. */
+/* custom_json on plain RV32IM with SWAR ("SIMD within a register"), no custom
+ * instructions or B: the same engine as custom_json_insn.c, with the word
+ * classification done with ordinary ALU ops.  Each class is an exact
+ * 0x80-per-lane mask (no carries between lanes), folded to a 4-bit lane mask;
+ * the next set bit is found without ctz. */
 #include <stdint.h>
 
 #define CJ_HIGHS 0x80808080U

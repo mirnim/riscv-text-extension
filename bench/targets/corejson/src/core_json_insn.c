@@ -70,7 +70,7 @@ typedef union
  * result: bit i is set where lane i matches.  It is exact (no carries between
  * lanes), and its lowest set bit is the first hit, which is all firstByte()
  * looks at.  Zbb ctz finds it (standard encoding, via
- * inline asm since -march stays rv32i); build with -DINSN_NO_ZBB for a core
+ * inline asm since -march stays rv32im); build with -DINSN_NO_ZBB for a core
  * without it.  Otherwise the same code as core_json_simd.c.
  *
  * Words are loaded from 4-byte-aligned addresses only, and no load touches a
@@ -81,7 +81,8 @@ typedef union
 #define W_HIGHS (0x80808080U)
 #define W_SPLAT(c) (W_ONES * (uint32_t)(uint8_t)(c))
 
-/* TCOR's second operand: lanes in [lo, hi], or equal to c0 or c1, match. */
+/* TCOR's second operand: lanes in [lo, hi] (wrapping past 0xFF when lo > hi),
+ * or equal to c0 or c1, match. */
 #define TCOR_PAT(lo, hi, c0, c1)                                        \
     ((uint32_t)(uint8_t)(lo) | ((uint32_t)(uint8_t)(hi) << 8) |        \
      ((uint32_t)(uint8_t)(c0) << 16) | ((uint32_t)(uint8_t)(c1) << 24))
@@ -102,26 +103,7 @@ static inline uint32_t tcorl(uint32_t x,
 {
     uint32_t r;
 
-    __asm__ (".insn r 0x0B, 4, 0, %0, %1, %2" : "=r" (r) : "r" (x), "r" (pat));
-    return r;
-}
-
-/* PACK4: bits [3:0] of lanes 0-3, lane 0 in the high nibble (bits 15:12). */
-static inline uint32_t pack4(uint32_t x)
-{
-    uint32_t r;
-
-    __asm__ (".insn r 0x0B, 2, 0, %0, %1, x0" : "=r" (r) : "r" (x));
-    return r;
-}
-
-/* MAC10: acc * 10 + (c & 0xF). */
-static inline uint32_t mac10(uint32_t acc,
-                             uint32_t c)
-{
-    uint32_t r;
-
-    __asm__ (".insn r 0x0B, 3, 0, %0, %1, %2" : "=r" (r) : "r" (acc), "r" (c));
+    __asm__ (".insn r 0x0B, 1, 0, %0, %1, %2" : "=r" (r) : "r" (x), "r" (pat));
     return r;
 }
 
@@ -238,11 +220,11 @@ static inline uint32_t notSpaceMask(uint32_t x)
     return tcor(x, TCOR_PAT('\t', '\n', ' ', '\r')) ^ 0xFU;
 }
 
-/* '"', '\\', a control char (< 0x20) or a non-ASCII byte.  With bit 7
- * flipped, < 0x20 and >= 0x80 become the one range 0x00-0x9F. */
+/* '"', '\\', a control char (< 0x20) or a non-ASCII byte: the range
+ * 0x80-0x1F wraps past 0xFF. */
 static inline uint32_t stringStopMask(uint32_t x)
 {
-    return tcor(x ^ W_HIGHS, TCOR_PAT(0x00U, 0x9FU, '"' ^ 0x80, '\\' ^ 0x80));
+    return tcor(x, TCOR_PAT(0x80U, 0x1FU, '"', '\\'));
 }
 
 /* Lanes that are not ASCII digits. */
@@ -512,9 +494,12 @@ static bool hexWordToInt(uint32_t x,
     if ((tcorl(x, TCOR_PAT('0', '9', '0', '0')) | letter) == 0xFFFFFFFFU)
     {
         /* The low nibble is the value for '0'-'9', value - 9 for letters;
-         * 1-6 + 9 does not carry out of the nibble, and PACK4 drops the
-         * high ones. */
-        *outValue = (uint16_t)pack4(x + (letter & W_SPLAT(9U)));
+         * 1-6 + 9 does not carry out of the nibble. */
+        uint32_t n = (x + (letter & W_SPLAT(9U))) & 0x0F0F0F0FU;
+        /* Pairs: lane 0 = (n0 << 4) | n1, lane 2 = (n2 << 4) | n3. */
+        uint32_t pairs = ((n << 4) | (n >> 8)) & 0x00FF00FFU;
+
+        *outValue = (uint16_t)((pairs << 8) | (pairs >> 16));
         ret = true;
     }
 
@@ -1022,7 +1007,7 @@ static bool skipDigits(const char *buf,
                 if (value <= MAX_FACTOR)
                 {
                     /* value * 10 + the digit, the low nibble of the char. */
-                    value = (int32_t)mac10((uint32_t)value, (uint8_t)buf[i]);
+                    value = (value * 10) + (int32_t)((uint8_t)buf[i] & 0xFU);
                 }
                 else
                 {

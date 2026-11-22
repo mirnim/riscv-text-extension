@@ -12,6 +12,10 @@
  *   CJ_BACKSLASH(x)  4-bit lane mask of '\\'
  *   CJ_FIRST(m)      index of the lowest set bit of m (m != 0)
  *   CJ_HAVE_CTZ      defined if CJ_FIRST is one instruction (Zbb ctz)
+ *   CJ_UTF8CHK(cur, prev)  optional: 4-bit mask of the bytes of cur that
+ *       are invalid UTF-8 given the 3 bytes before them (the top of prev).
+ *       With it, stage 1 checks a block's UTF-8 a few instructions per word
+ *       instead of calling the byte checker cj_utf8().
  *
  * Stage 1 (cj_parse_ "refill"): the input is split into 32-byte blocks
  * starting at the aligned word holding buf[0].  For each block, 8 words are
@@ -52,7 +56,8 @@
 #define CJ_LIKELY(x) __builtin_expect(!!(x), 1)
 #define CJ_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
-/* TCOR-style pattern: lanes in [lo, hi], or equal to c0 or c1. */
+/* TCOR-style pattern: lanes in [lo, hi] (wrapping past 0xFF when lo > hi),
+ * or equal to c0 or c1. */
 #define CJ_PAT(lo, hi, c0, c1)                                          \
     ((uint32_t)(uint8_t)(lo) | ((uint32_t)(uint8_t)(hi) << 8) |        \
      ((uint32_t)(uint8_t)(c0) << 16) | ((uint32_t)(uint8_t)(c1) << 24))
@@ -265,6 +270,7 @@ static int32_t cj_hex4(const char *buf, int32_t i)
 #define CJ_UTF8_IDLE (0x80U << 8 | 0xBFU << 16)
 #define CJ_UTF8_BAD 0xFFFFFFFFU
 
+#ifndef CJ_UTF8CHK
 /* Check bytes p[0..e) as UTF-8, continuing from state st; returns the new
  * state or CJ_UTF8_BAD. */
 __attribute__((noinline)) static uint32_t cj_utf8(const uint8_t *p, const uint8_t *e, uint32_t st)
@@ -318,6 +324,54 @@ __attribute__((noinline)) static uint32_t cj_utf8(const uint8_t *p, const uint8_
 
     return need | (lo << 8) | (hi << 16);
 }
+#endif
+
+/* The initial value of cj_s1.utf: the byte checker's idle state, or the
+ * previous word (none yet) with CJ_UTF8CHK. */
+#ifdef CJ_UTF8CHK
+#define CJ_UTF8_INIT 0U
+#else
+#define CJ_UTF8_INIT CJ_UTF8_IDLE
+#endif
+
+#ifdef CJ_UTF8CHK
+/* The 8 words of the block at blk checked as UTF-8 after prev, the word
+ * before the block; returns the block's last word, or CJ_UTF8_BAD (a word
+ * of 0xFF bytes is invalid anyway).  Out of line, reloading the words, so
+ * that the usual ASCII block does not keep all 8 live. */
+__attribute__((noinline)) static uint32_t cj_utf8_block(uintptr_t blk, uint32_t prev)
+{
+    uint32_t e = 0U;
+    unsigned k;
+
+    for (k = 0U; k < 8U; k++)
+    {
+        uint32_t x = cj_load(blk + 4U * k);
+
+        e |= CJ_UTF8CHK(x, prev);
+        prev = x;
+    }
+
+    return (e != 0U) ? CJ_UTF8_BAD : prev;
+}
+
+/* The same for a block that straddles an end of the buffer. */
+__attribute__((noinline)) static uint32_t cj_utf8_block_safe(uintptr_t blk, uintptr_t lo, uintptr_t hi, uint32_t prev)
+{
+    uint32_t e = 0U;
+    unsigned k;
+
+    for (k = 0U; k < 8U; k++)
+    {
+        uint32_t x = cj_load_safe(blk + 4U * k, lo, hi);
+
+        e |= CJ_UTF8CHK(x, prev);
+        prev = x;
+    }
+
+    return (e != 0U) ? CJ_UTF8_BAD : prev;
+}
+#endif
 
 /* Slow-path result: the block's quote bitmap without escaped quotes, its
  * string interior, whether the next block starts escaped, and the position
@@ -491,7 +545,7 @@ typedef struct {
     uintptr_t hi;
     uint32_t instr; /* 0 or ~0: blk starts inside a string */
     uint32_t esc;   /* 1: blk's first byte is escaped */
-    uint32_t utf;   /* UTF-8 state, see cj_utf8() */
+    uint32_t utf;   /* UTF-8 state, see cj_utf8(); with CJ_UTF8CHK the previous word */
     int32_t pair;   /* see cj_slow_out */
 } cj_s1;
 
@@ -527,6 +581,20 @@ __attribute__((noinline)) static int cj_stage1(cj_s1 *st, uint32_t *win)
             CJ_WORD(x5, 5);
             CJ_WORD(x6, 6);
             CJ_WORD(x7, 7);
+#ifdef CJ_UTF8CHK
+            /* Also when the previous word may have ended in a lead byte.
+             * Otherwise utf keeps an ASCII word, which is as good as the
+             * real previous word: nothing can be pending after it. */
+            if (CJ_UNLIKELY(((acc | utf) & 0x80808080U) != 0U))
+            {
+                utf = cj_utf8_block(blk, utf);
+
+                if (utf == CJ_UTF8_BAD)
+                {
+                    return CJ_ERROR_INVAL;
+                }
+            }
+#endif
         }
         else
         {
@@ -542,9 +610,23 @@ __attribute__((noinline)) static int cj_stage1(cj_s1 *st, uint32_t *win)
                 CJ_WORD(x, k);
             }
 
+#ifdef CJ_UTF8CHK
+            /* The bytes outside the buffer read as 0 (ASCII), so a sequence
+             * cut off by the end of the input fails here. */
+            if (CJ_UNLIKELY(((acc | utf) & 0x80808080U) != 0U))
+            {
+                utf = cj_utf8_block_safe(blk, lo, hi, utf);
+
+                if (utf == CJ_UTF8_BAD)
+                {
+                    return CJ_ERROR_INVAL;
+                }
+            }
+#endif
             SP &= ((last == 32U) ? 0xFFFFFFFFU : ((1U << last) - 1U)) & (0xFFFFFFFFU << first);
         }
 
+#ifndef CJ_UTF8CHK
         if (CJ_UNLIKELY(((acc & 0x80808080U) != 0U) || ((utf & 3U) != 0U)))
         {
             uintptr_t from = (blk > lo) ? blk : lo;
@@ -557,6 +639,7 @@ __attribute__((noinline)) static int cj_stage1(cj_s1 *st, uint32_t *win)
                 return CJ_ERROR_INVAL;
             }
         }
+#endif
 
         qx = cj_prefix_xor(Q) ^ instr;
 
@@ -584,10 +667,19 @@ __attribute__((noinline)) static int cj_stage1(cj_s1 *st, uint32_t *win)
     } while ((wn < CJ_WINDOW) && (blk < hi));
 
 
+#ifdef CJ_UTF8CHK
+    /* The input ends on a block boundary inside a UTF-8 sequence: the
+     * sequence's missing bytes read as 0. */
+    if ((blk >= hi) && ((utf & 0x80808080U) != 0U) && (CJ_UTF8CHK(0U, utf) != 0U))
+    {
+        return CJ_ERROR_INVAL;
+    }
+#else
     if ((blk >= hi) && ((utf & 3U) != 0U))
     {
         return CJ_ERROR_INVAL; /* the input ends inside a UTF-8 sequence */
     }
+#endif
 
     st->blk = blk;
     st->instr = instr;

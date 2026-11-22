@@ -70,7 +70,7 @@
  * is the lowest address.  A mask is TCOR's result: bit i is set where lane i
  * matches, so it is exact and its lowest set bit is the first hit.
  * Zbb ctz finds the first hit (standard encoding, via
- * inline asm since -march stays rv32i); build with -DINSN_NO_ZBB for a core
+ * inline asm since -march stays rv32im); build with -DINSN_NO_ZBB for a core
  * without it.
  * Otherwise the same code as picohttpparser_simd.c.
  *
@@ -83,7 +83,8 @@
 #define SWAR_HIGHS 0x80808080u
 #define SWAR_SPLAT(c) (SWAR_ONES * (uint32_t)(unsigned char)(c))
 
-/* TCOR's second operand: lanes in [lo, hi], or equal to c0 or c1, match. */
+/* TCOR's second operand: lanes in [lo, hi] (wrapping past 0xFF when lo > hi),
+ * or equal to c0 or c1, match. */
 #define TCOR_PAT(lo, hi, c0, c1)                                                                                                   \
     ((uint32_t)(unsigned char)(lo) | (uint32_t)(unsigned char)(hi) << 8 | (uint32_t)(unsigned char)(c0) << 16 |                  \
      (uint32_t)(unsigned char)(c1) << 24)
@@ -129,11 +130,11 @@ static inline unsigned swar_first_byte(uint32_t m)
 #endif
 }
 
-/* Not printable ASCII (< 0x20, DEL or >= 0x80), like !IS_PRINTABLE_ASCII().
- * With bit 7 flipped, < 0x20 and >= 0x80 become the one range 0x00-0x9F. */
+/* Not printable ASCII (< 0x20, DEL or >= 0x80), like !IS_PRINTABLE_ASCII():
+ * the range 0x80-0x1f wraps past 0xff. */
 static inline uint32_t swar_nonprintable_mask(uint32_t x)
 {
-    return tcor(x ^ SWAR_HIGHS, TCOR_PAT(0x00, 0x9f, 0177 ^ 0x80, 0177 ^ 0x80));
+    return tcor(x, TCOR_PAT(0x80, 0x1f, 0177, 0177));
 }
 
 /* Ends a request target: a control char or SP (<= 0x20), or DEL. */
@@ -373,14 +374,6 @@ static const char *is_complete(const char *buf, const char *buf_end, size_t last
     }                                                                                                                              \
     *(valp_) = (mul_) * (*buf++ - '0');
 
-/* MAC10: acc * 10 + (c & 0xf); for a digit char, its low nibble is its value. */
-static inline uint32_t mac10(uint32_t acc, uint32_t c)
-{
-    uint32_t r;
-    __asm__(".insn r 0x0B, 3, 0, %0, %1, %2" : "=r"(r) : "r"(acc), "r"(c));
-    return r;
-}
-
 /* One more digit of a decimal number into res_, checked as in PARSE_INT. */
 #define PARSE_DIGIT(res_)                                                                                                          \
     if (*buf < '0' || '9' < *buf) {                                                                                                \
@@ -388,7 +381,7 @@ static inline uint32_t mac10(uint32_t acc, uint32_t c)
         *ret = -1;                                                                                                                 \
         return NULL;                                                                                                               \
     }                                                                                                                              \
-    (res_) = (int)mac10((uint32_t)(res_), (unsigned char)*buf++);
+    (res_) = (res_) * 10 + (*buf++ - '0');
 
 /* Unlike the original, *valp_ is only written once all 3 digits are good. */
 #define PARSE_INT_3(valp_)                                                                                                         \

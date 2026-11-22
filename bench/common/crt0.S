@@ -26,7 +26,7 @@ _start:
 4:  j    4b
 
 /* Emulates the riscv_cpu core's custom-0 instructions (opcode 0x0B, funct7 0;
- * funct3 0-4 = TCOR, PACK6, PACK4, MAC10, TCORL, as in its alu.sv), which QEMU
+ * funct3 0-3 = TCOR, TCORL, PACK6, UTF8SEQ, as in its alu.sv), which QEMU
  * rejects as illegal.  tools/cycles.py skips every instruction between
  * __insn_emu_start and __insn_emu_end, so an emulated instruction costs one
  * cycle, as on the core.  Any other trap ends the run as a failure (code 0x7F).
@@ -90,19 +90,17 @@ insn_trap:
     lw   a1, 0(t2)
     srli t2, t1, 12         # funct3
     andi t2, t2, 7
-    beqz t2, 1f
-    addi t2, t2, -1
-    beqz t2, 2f
-    addi t2, t2, -1
-    beqz t2, 3f
-    addi t2, t2, -1
-    beqz t2, 4f
-    addi t2, t2, -1
-    bnez t2, insn_fail
-    li   t2, 1              # TCORL: TCOR with 0xFF per matching lane
-    j    1f
+    beqz t2, 1f             # 0: TCOR  (t2 = 0)
+    li   t3, 1
+    beq  t2, t3, 1f         # 1: TCORL (t2 = 1)
+    li   t3, 2
+    beq  t2, t3, 2f         # 2: PACK6
+    li   t3, 3
+    beq  t2, t3, 3f         # 3: UTF8SEQ
+    j    insn_fail
 
-1:  # TCOR: bit i = lane i of rs1 is in [rs2[7:0], rs2[15:8]] or equals rs2[23:16] or rs2[31:24]
+1:  # TCOR: bit i = lane i of rs1 is in the range rs2[7:0] (lo) .. rs2[15:8] (hi),
+    # which wraps past 0xFF when lo > hi, or equals rs2[23:16] or rs2[31:24]
     # (t2 = 1 for TCORL: 0xFF in lane i instead)
     andi a3, a1, 0xFF       # lo
     srli a4, a1, 8
@@ -110,14 +108,20 @@ insn_trap:
     srli a5, a1, 16
     andi a5, a5, 0xFF       # c0
     srli a6, a1, 24         # c1
+    sltu t6, a4, a3         # wrap = hi < lo
     li   a2, 0
     li   t3, 1              # result bit of the current lane
     li   t4, 16
 5:  andi t5, a0, 0xFF
     beq  t5, a5, 6f
     beq  t5, a6, 6f
-    bltu t5, a3, 7f
+    bnez t6, 4f
+    bltu t5, a3, 7f         # lo <= b <= hi
     bltu a4, t5, 7f
+    j    6f
+4:  bgeu t5, a3, 6f         # wrap: b >= lo or b <= hi
+    bgeu a4, t5, 6f
+    j    7f
 6:  or   a2, a2, t3
 7:  srli a0, a0, 8
     slli t3, t3, 1
@@ -157,24 +161,75 @@ insn_trap:
     or   a2, a2, t5
     j    insn_done
 
-3:  # PACK4: bits [3:0] of the 4 lanes of rs1, lane 0 highest
+3:  # UTF8SEQ: a0 = cur, a1 = prev; bit i = byte i of cur breaks a UTF-8
+    # multi-byte sequence given the 3 bytes before it (the top of prev):
+    # it is a continuation byte (10xxxxxx) exactly when a byte 1 back is 11xxxxxx,
+    # 2 back 111xxxxx or 3 back 1111xxxx; and the byte after E0 / ED / F0 / F4
+    # is in A0-BF / 80-9F / 90-BF / 80-8F.  Single bytes that are never valid
+    # (C0, C1, F5-FF) are not checked: software uses TCOR for those.
+    # b[0..6] = prev bytes 1-3, cur bytes 0-3, at insn_scratch.
+    la   t3, insn_scratch
+    srli t4, a1, 8
+    sb   t4, 0(t3)
+    srli t4, a1, 16
+    sb   t4, 1(t3)
+    srli t4, a1, 24
+    sb   t4, 2(t3)
+    sb   a0, 3(t3)
+    srli t4, a0, 8
+    sb   t4, 4(t3)
+    srli t4, a0, 16
+    sb   t4, 5(t3)
+    srli t4, a0, 24
+    sb   t4, 6(t3)
     li   a2, 0
-    li   t3, 0
-    li   t4, 4
-5:  andi t5, a0, 0xF
-    slli a2, a2, 4
-    or   a2, a2, t5
-    srli a0, a0, 8
-    addi t3, t3, 1
-    bne  t3, t4, 5b
-    j    insn_done
-
-4:  # MAC10: rs1 * 10 + rs2[3:0]
-    slli a2, a0, 3
-    slli a0, a0, 1
-    add  a2, a2, a0
-    andi a1, a1, 0xF
-    add  a2, a2, a1
+    li   t4, 3
+.Lu8_lane:
+    add  t5, t3, t4
+    lbu  a3, 0(t5)          # b[k]
+    lbu  a4, -1(t5)         # b[k-1]
+    lbu  a5, -2(t5)         # b[k-2]
+    lbu  a6, -3(t5)         # b[k-3]
+    sltiu a5, a5, 0xE0
+    xori a5, a5, 1          # b[k-2] >= E0
+    sltiu a6, a6, 0xF0
+    xori a6, a6, 1          # b[k-3] >= F0
+    sltiu a7, a4, 0xC0
+    xori a7, a7, 1          # b[k-1] >= C0
+    or   a7, a7, a5
+    or   a7, a7, a6         # expect a continuation byte
+    andi a5, a3, 0xC0
+    addi a5, a5, -0x80
+    seqz a5, a5             # is a continuation byte
+    xor  a7, a7, a5         # r = expect != cont
+    andi a5, a3, 0xE0       # top 3 bits of b[k]
+    andi a6, a3, 0xF0       # top 4 bits of b[k]
+    li   t6, 0xE0
+    bne  a4, t6, 1f
+    addi a5, a5, -0xA0      # after E0: needs 101xxxxx
+    snez a5, a5
+    or   a7, a7, a5
+1:  li   t6, 0xED
+    bne  a4, t6, 1f
+    addi a5, a5, -0x80      # after ED: needs 100xxxxx
+    snez a5, a5
+    or   a7, a7, a5
+1:  li   t6, 0xF0
+    bne  a4, t6, 1f
+    addi t6, a6, -0x80      # after F0: not 1000xxxx
+    seqz t6, t6
+    or   a7, a7, t6
+1:  li   t6, 0xF4
+    bne  a4, t6, 1f
+    addi t6, a6, -0x80      # after F4: needs 1000xxxx
+    snez t6, t6
+    or   a7, a7, t6
+1:  addi t6, t4, -3
+    sll  a7, a7, t6
+    or   a2, a2, a7
+    addi t4, t4, 1
+    li   t6, 7
+    bne  t4, t6, .Lu8_lane
 
 insn_done:
     srli t2, t1, 5          # rd * 4
@@ -229,3 +284,4 @@ __insn_emu_end:
 .section .bss
 .balign 4
 insn_regs: .space 128
+insn_scratch: .space 16

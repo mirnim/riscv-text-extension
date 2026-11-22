@@ -50,11 +50,10 @@ build/             output, not committed
 ```
 
 Variants default to `base` (rv32im), `b` (rv32im_zba_zbb_zbs), `simd` (rv32im) and
-`insn` (rv32i plus the riscv_cpu core's custom instructions, below).
+`insn` (rv32im plus the riscv_cpu core's custom instructions, below, and Zbb `ctz`).
 Keep `*_base.c` as the unmodified upstream source and edit the others.
-On the core, only `insn` built with `-DINSN_NO_ZBB` matches what it decodes today:
-RV32I and custom-0, no M or Zbb (`insn` also needs Zbb `ctz`).
-`base` and `simd` currently contain no M instructions, so they run there too; `b` does not.
+The riscv_cpu core implements RV32IM (division in a multi-cycle divider), Zba, Zbb, Zbs and its
+custom-0 instructions, so every variant runs on it.
 
 ## SWAR variants
 
@@ -85,25 +84,30 @@ shorter, `__builtin_bswap32` (`rev8`) splits base64 groups.
 `*_insn.c` is the `*_simd.c` code with the masks and packing replaced by the
 core's custom-0 instructions (opcode 0x0B, funct7 0, emitted with `.insn r`):
 
-| funct3 | name  | result |
-|--------|-------|--------|
-| 000    | TCOR  | bit i = lane i of rs1 is in [rs2[7:0], rs2[15:8]] or equals rs2[23:16] or rs2[31:24] |
-| 001    | PACK6 | bits [5:0] of lanes 0-3 (lane 0 first) as a 24-bit string, its 3 bytes in lanes 0-2 in memory order |
-| 010    | PACK4 | bits [3:0] of lanes 0-3, lane 0 highest (`"D83D"` gives 0xD83D after the hex-digit fix-up) |
-| 011    | MAC10 | rs1 * 10 + rs2[3:0] |
-| 100    | TCORL | TCOR, but 0xFF in each matching lane instead of one bit |
+| funct3 | name    | result |
+|--------|---------|--------|
+| 000    | TCOR    | bit i = lane i of rs1 is in the range rs2[7:0] (lo) .. rs2[15:8] (hi), which wraps past 0xFF when lo > hi, or equals rs2[23:16] or rs2[31:24] |
+| 001    | TCORL   | TCOR, but 0xFF in each matching lane instead of one bit |
+| 010    | PACK6   | bits [5:0] of lanes 0-3 (lane 0 first) as a 24-bit string, its 3 bytes in lanes 0-2 in memory order |
+| 011    | UTF8SEQ | bit i = byte i of rs1 breaks a UTF-8 multi-byte sequence given the 3 bytes before it (rs2[31:8], the previous word): a continuation byte where none is expected or the reverse, or the byte after E0 / ED / F0 / F4 outside A0-BF / 80-9F / 90-BF / 80-8F |
 
 - TCOR's mask has one exact bit per lane, so the first hit is Zbb `ctz` of it (standard
-  encoding, emitted with inline asm; `-march` stays rv32i, so gcc adds no other Zbb ops).
-  The riscv_cpu core does not decode `ctz` yet: build with `EXTRA=-DINSN_NO_ZBB` to use
-  a 4-entry table lookup instead (`0x12131210 >> (m << 1) & 3`). Flipping bit 7 first (`x ^ 0x80808080`)
-  turns "< 0x20 or >= 0x80" into the single range 0x00-0x9F.
+  encoding, emitted with inline asm; `-march` stays rv32im, so gcc adds no other Zbb ops).
+  Build with `EXTRA=-DINSN_NO_ZBB` for a core without `ctz`: a 4-entry table lookup
+  instead (`0x12131210 >> (m << 1) & 3`).
+- A range with lo > hi wraps: `TCOR_PAT(0x80, 0x1F, ...)` is "< 0x20 or >= 0x80" (control
+  chars or non-ASCII) in one TCOR. There is no empty range, so a pattern for one or two
+  single chars repeats a char as the range, e.g. `TCOR_PAT('"', '"', '"', '"')`.
 - libb64's decoder stores PACK6's 3 bytes as they are, and selects each lane's mod-64
   offset with TCORL lane masks (one AND per char class) instead of SWAR bit tricks.
-- PACK4 gives `\uXXXX` values in natural order, so coreJSON's surrogate checks are the
-  upstream `0xD800`-`0xDBFF` comparisons in every variant.
+- coreJSON's `\uXXXX` hex digits are checked with TCORL and packed with shifts, as in
+  `*_simd.c`; decimal digits are accumulated with `mul` (RV32IM).
 - The parsers' scans keep TCOR: a 4-bit mask is what finding the first match needs.
-- MAC10 is used for coreJSON array indices (`JSON_Search`) and picohttpparser's status code.
+- UTF8SEQ is stateless and checks only what needs the bytes before each lane; the bytes
+  that are never valid (C0, C1, F5-FF) are one TCOR, `TCOR_PAT(0xF5, 0xFF, 0xC0, 0xC1)`.
+  Strict validation is `err |= utf8seq(w, prev) | tcor(w, that)` over the words, then
+  `utf8seq(0, last)` for a sequence cut off by the end of the input. custom_json uses it
+  (`-DCJ_NO_UTF8SEQ` for the byte-at-a-time checker).
 
 QEMU does not know these instructions. `common/crt0.S` installs a trap handler that
 emulates them, and `tools/cycles.py` leaves the handler out, so each one counts as a
@@ -112,17 +116,22 @@ emulates them, and `tools/cycles.py` leaves the handler out, so each one counts 
 ## custom_json (this repo's own parser)
 
 `targets/custom_json` is a JSON validator and tokenizer written for this core, in two
-stages like simdjson. Its variants are `rv32i` (SWAR classification), `b` (the same plus Zbb
-`ctz`, no custom instructions: the fair baseline for TCOR) and `insn` (TCOR, plus Zbb `ctz`
-unless `-DINSN_NO_ZBB`); there is no upstream `base`, so compare it with coreJSON. `cj_parse()` writes jsmn-compatible tokens; `cj_validate()` only validates,
+stages like simdjson. It is this repo's code, not an upstream library; its variants share the
+engine (`custom_json_impl.h`) and differ in how a word is classified and the next bit found:
+`base` (rv32im, each byte through a 256-entry class table, bit-at-a-time search), `simd`
+(rv32im, SWAR classification), `b` (the table plus Zbb `ctz`, no custom instructions: the fair
+baseline for the custom ones) and `insn` (TCOR and UTF8SEQ, plus Zbb `ctz` unless
+`-DINSN_NO_ZBB`). On this core the table beats SWAR, which needs several ALU ops per
+class per word, so `b` is built on the table. `cj_parse()` writes jsmn-compatible tokens; `cj_validate()` only validates,
 like coreJSON's `JSON_Validate()` (bench with `EXTRA=-DCJ_BENCH_VALIDATE`).
 
 - Stage 1 classifies 32 bytes at a time: per word, one TCOR each for structural chars, quotes,
   and control chars or backslashes; the three 4-bit masks pack into 32-bit bitmaps. The
   string interior is the prefix XOR of the quote bitmap. A block whose strings hold a
   backslash or a control char takes a slow path (escapes, `\u` surrogate pairs, raw control
-  chars); a block with a byte >= 0x80 is checked as UTF-8. Stage 1 runs a window of 8 blocks
-  per call (`CJ_WINDOW`).
+  chars); a block with a byte >= 0x80 is checked as UTF-8: in `insn` with UTF8SEQ and a TCOR,
+  4 instructions per word (1.56x over the byte checker on Korean-heavy JSON, 10% on the
+  pretty-printed payload, no change on ASCII), in the other variants byte by byte. Stage 1 runs a window of 8 blocks per call (`CJ_WINDOW`).
 - Stage 2 walks the bitmaps (structural chars outside strings, and quotes) with a state machine.
   The gaps between bits must be whitespace, or a number or literal where a value is expected.
 - Rules: RFC 8259 as coreJSON applies it (any value as the document, depth limit 32,

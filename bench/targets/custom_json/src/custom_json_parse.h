@@ -7,7 +7,7 @@ static int CJ_PARSE_FN(const char *buf, size_t len, cj_token *tokens, unsigned i
     const uintptr_t lo = (uintptr_t)buf;
     const uintptr_t hi = lo + len;
     const int32_t len_i = (int32_t)len;
-    cj_s1 s1 = { lo & ~(uintptr_t)3U, lo, hi, 0U, 0U, CJ_UTF8_IDLE, -1 };
+    cj_s1 s1 = { lo & ~(uintptr_t)3U, lo, hi, 0U, 0U, CJ_UTF8_INIT, -1 };
     uint32_t bits = 0U;
     int32_t base = 0, n_base;
     int32_t cur = 0, p, q, e;

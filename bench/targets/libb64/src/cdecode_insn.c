@@ -52,7 +52,8 @@ static inline uint32_t b64_funnel(uint32_t lo, uint32_t hi, uint32_t sh)
 	return (lo >> sh) | ((hi << 1) << (31 - sh));
 }
 
-/* TCOR's second operand: lanes in [lo, hi], or equal to c0 or c1, match. */
+/* TCOR's second operand: lanes in [lo, hi] (wrapping past 0xFF when lo > hi),
+ * or equal to c0 or c1, match. */
 #define B64_TCOR_PAT(lo, hi, c0, c1) \
 	((uint32_t)(unsigned char)(lo) | (uint32_t)(unsigned char)(hi) << 8 | \
 	 (uint32_t)(unsigned char)(c0) << 16 | (uint32_t)(unsigned char)(c1) << 24)
@@ -69,7 +70,7 @@ static inline uint32_t b64_tcor(uint32_t x, uint32_t pat)
 static inline uint32_t b64_tcorl(uint32_t x, uint32_t pat)
 {
 	uint32_t r;
-	__asm__(".insn r 0x0B, 4, 0, %0, %1, %2" : "=r"(r) : "r"(x), "r"(pat));
+	__asm__(".insn r 0x0B, 1, 0, %0, %1, %2" : "=r"(r) : "r"(x), "r"(pat));
 	return r;
 }
 
@@ -78,7 +79,7 @@ static inline uint32_t b64_tcorl(uint32_t x, uint32_t pat)
 static inline uint32_t b64_pack6(uint32_t x)
 {
 	uint32_t r;
-	__asm__(".insn r 0x0B, 1, 0, %0, %1, x0" : "=r"(r) : "r"(x));
+	__asm__(".insn r 0x0B, 2, 0, %0, %1, x0" : "=r"(r) : "r"(x));
 	return r;
 }
 
@@ -100,8 +101,8 @@ static inline int b64_decode_word(uint32_t x, uint32_t* v)
 	*v = b64_pack6(x + B64_SPLAT(63)
 		       + (b64_tcorl(x, B64_TCOR_PAT('a', 'z', 'a', 'a')) & B64_SPLAT(58))
 		       + (b64_tcorl(x, B64_TCOR_PAT('0', '9', '0', '0')) & B64_SPLAT(5))
-		       + (b64_tcorl(x, B64_TCOR_PAT(1, 0, '+', '/')) & B64_SPLAT(20))
-		       - (b64_tcorl(x, B64_TCOR_PAT(1, 0, '/', '/')) & B64_SPLAT(3)));
+		       + (b64_tcorl(x, B64_TCOR_PAT('+', '+', '/', '/')) & B64_SPLAT(20))
+		       - (b64_tcorl(x, B64_TCOR_PAT('/', '/', '/', '/')) & B64_SPLAT(3)));
 	return 1;
 }
 
