@@ -115,17 +115,19 @@ module core import constants::*; (
     load_type_enum mem_load_type;
     logic [4:0] mem_rd;
     logic hazard_flush_id_ex, flush_id_ex;
+    logic div_stall, stall_id_ex, flush_ex_mem;
 
     hazard_unit hazard(
         .ex_load_type(ex_load_type),
         .ex_rd(ex_rd),
-        .mem_load_type(mem_load_type),
-        .mem_rd(mem_rd),
         .id_rs1(id_rs1),
         .id_rs2(id_rs2),
+        .div_stall(div_stall),
         .stall_pc(stall_pc),
         .stall_if_id(stall_if_id),
-        .flush_id_ex(hazard_flush_id_ex)
+        .flush_id_ex(hazard_flush_id_ex),
+        .stall_id_ex(stall_id_ex),
+        .flush_ex_mem(flush_ex_mem)
     );
 
     assign flush_if_id = take_branch;
@@ -152,6 +154,7 @@ module core import constants::*; (
     id_ex_reg id_ex_register(
         .clk(clk),
         .rst(rst),
+        .stall(stall_id_ex),
         .flush(flush_id_ex),
         .id_pc(id_pc),
         .id_pc_plus_4(id_pc_plus_4),
@@ -243,10 +246,23 @@ module core import constants::*; (
 
     logic [31:0] ex_alu_result;
 
+    logic [31:0] ex_div_result;
+
+    divider div_module(
+        .clk(clk),
+        .rst(rst),
+        .alu_op(ex_alu_op),
+        .dividend(ex_source1_data),
+        .divisor(ex_source2_data),
+        .stall(div_stall),
+        .result(ex_div_result)
+    );
+
     alu alu_module(
         .alu_op(ex_alu_op),
         .input1(ex_source1_data),
         .input2(ex_source2_data),
+        .div_result(ex_div_result),
         .result(ex_alu_result)
     );
 
@@ -273,6 +289,7 @@ module core import constants::*; (
     ex_mem_reg ex_mem_register(
         .clk(clk),
         .rst(rst),
+        .flush(flush_ex_mem),
         .ex_alu_result(ex_alu_result),
         .ex_rs2(ex_forwarded_data2),
         .ex_rd(ex_rd),

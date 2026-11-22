@@ -1,6 +1,7 @@
 module ex_mem_reg import constants::*; (
     input logic clk,
     input logic rst,
+    input logic flush,
 
     input logic [31:0] ex_alu_result,
     input logic [31:0] ex_rs2,
@@ -26,7 +27,7 @@ module ex_mem_reg import constants::*; (
 );
 
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst || flush) begin
             mem_alu_result <= 32'b0;
             mem_rs2 <= 32'b0;
             mem_rd <= 5'b0;

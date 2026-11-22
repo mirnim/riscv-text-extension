@@ -1,6 +1,7 @@
 module id_ex_reg import constants::*; (
     input logic clk,
     input logic rst,
+    input logic stall,
     input logic flush,
 
     input logic [31:0] id_pc,
@@ -47,29 +48,32 @@ module id_ex_reg import constants::*; (
 );
 
    always_ff @(posedge clk) begin
-        ex_pc             <= id_pc;
-        ex_pc_plus_4      <= id_pc_plus_4;
-        ex_rs1_data       <= id_rs1_data;
-        ex_rs2_data       <= id_rs2_data;
-        ex_imm            <= id_imm;
-        ex_rd             <= id_rd;
-        ex_rs1            <= id_rs1;
-        ex_rs2            <= id_rs2;
-        ex_writeback_type <= id_writeback_type;
-        ex_alu_source1    <= id_alu_source1;
-        ex_alu_source2    <= id_alu_source2;
-        ex_alu_op         <= id_alu_op;
+        if (!stall) begin
+            ex_pc             <= id_pc;
+            ex_pc_plus_4      <= id_pc_plus_4;
+            ex_rs1_data       <= id_rs1_data;
+            ex_rs2_data       <= id_rs2_data;
+            ex_imm            <= id_imm;
+            ex_rd             <= id_rd;
+            ex_rs1            <= id_rs1;
+            ex_rs2            <= id_rs2;
+            ex_writeback_type <= id_writeback_type;
+            ex_alu_source1    <= id_alu_source1;
+            ex_alu_source2    <= id_alu_source2;
+        end
 
         if (rst || flush) begin
             ex_reg_write   <= 1'b0;
             ex_load_type   <= LOAD_NONE;
             ex_store_type  <= STORE_NONE;
             ex_branch_type <= BRANCH_NONE;
-        end else begin
+            ex_alu_op      <= ALU_NONE;
+        end else if (!stall) begin
             ex_reg_write   <= id_reg_write;
             ex_load_type   <= id_load_type;
             ex_store_type  <= id_store_type;
             ex_branch_type <= id_branch_type;
+            ex_alu_op      <= id_alu_op;
         end
     end
 endmodule

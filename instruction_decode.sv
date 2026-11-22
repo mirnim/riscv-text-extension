@@ -82,9 +82,58 @@ module instruction_decode import constants::*; (
                         case (funct3)
                             3'b000: alu_op = ALU_SUB;
                             3'b101: alu_op = ALU_SRA;
+                            3'b100: alu_op = ALU_XNOR;
+                            3'b110: alu_op = ALU_ORN;
+                            3'b111: alu_op = ALU_ANDN;
                             default: ;
                         endcase
                     end
+                    7'b0000001: begin
+                        case (funct3)
+                            3'b000: alu_op = ALU_MUL;
+                            3'b001: alu_op = ALU_MULH;
+                            3'b010: alu_op = ALU_MULHSU;
+                            3'b011: alu_op = ALU_MULHU;
+                            3'b100: alu_op = ALU_DIV;
+                            3'b101: alu_op = ALU_DIVU;
+                            3'b110: alu_op = ALU_REM;
+                            3'b111: alu_op = ALU_REMU;
+                        endcase
+                    end
+                    7'b0010000: begin
+                        case (funct3)
+                            3'b010: alu_op = ALU_SH1ADD;
+                            3'b100: alu_op = ALU_SH2ADD;
+                            3'b110: alu_op = ALU_SH3ADD;
+                            default: ;
+                        endcase
+                    end
+                    7'b0000101: begin
+                        case (funct3)
+                            3'b100: alu_op = ALU_MIN;
+                            3'b101: alu_op = ALU_MINU;
+                            3'b110: alu_op = ALU_MAX;
+                            3'b111: alu_op = ALU_MAXU;
+                            default: ;
+                        endcase
+                    end
+                    7'b0000100: if (funct3 == 3'b100 && rs2 == 5'b00000) alu_op = ALU_ZEXT_H;
+                    7'b0110000: begin
+                        case (funct3)
+                            3'b001: alu_op = ALU_ROL;
+                            3'b101: alu_op = ALU_ROR;
+                            default: ;
+                        endcase
+                    end
+                    7'b0100100: begin
+                        case (funct3)
+                            3'b001: alu_op = ALU_BCLR;
+                            3'b101: alu_op = ALU_BEXT;
+                            default: ;
+                        endcase
+                    end
+                    7'b0110100: if (funct3 == 3'b001) alu_op = ALU_BINV;
+                    7'b0010100: if (funct3 == 3'b001) alu_op = ALU_BSET;
                     default: ;
                 endcase
             end
@@ -96,13 +145,31 @@ module instruction_decode import constants::*; (
                 imm_type = IMM_I;
                 case (funct3)
                     3'b000: alu_op = ALU_ADD;
-                    3'b001: alu_op = ALU_SLL;
+                    3'b001: case (funct7)
+                        7'b0000000: alu_op = ALU_SLL;
+                        7'b0110000: case (rs2)
+                            5'b00000: alu_op = ALU_CLZ;
+                            5'b00001: alu_op = ALU_CTZ;
+                            5'b00010: alu_op = ALU_CPOP;
+                            5'b00100: alu_op = ALU_SEXT_B;
+                            5'b00101: alu_op = ALU_SEXT_H;
+                            default: ;
+                        endcase
+                        7'b0100100: alu_op = ALU_BCLR;
+                        7'b0110100: alu_op = ALU_BINV;
+                        7'b0010100: alu_op = ALU_BSET;
+                        default: ;
+                    endcase
                     3'b010: alu_op = ALU_SLT;
                     3'b011: alu_op = ALU_SLTU;
                     3'b100: alu_op = ALU_XOR;
                     3'b101: case (funct7)
                         7'b0000000: alu_op = ALU_SRL;
                         7'b0100000: alu_op = ALU_SRA;
+                        7'b0110000: alu_op = ALU_ROR;
+                        7'b0100100: alu_op = ALU_BEXT;
+                        7'b0010100: if (rs2 == 5'b00111) alu_op = ALU_ORC_B;
+                        7'b0110100: if (rs2 == 5'b11000) alu_op = ALU_REV8;
                         default: ;
                     endcase
                     3'b110: alu_op = ALU_OR;
