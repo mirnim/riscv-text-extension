@@ -3,7 +3,7 @@
 
 /* -DCJ_BENCH_VALIDATE: validate and count only, like coreJSON's
  * JSON_Validate; otherwise also write the tokens, like jsmn (same 512-token
- * array; CJ_BENCH_TOKENS=160 fits the riscv_cpu core's 16 KB data memory
+ * array; CJ_BENCH_TOKENS=176 fits the riscv_cpu core's 16 KB data memory
  * and every payload here). */
 #ifndef CJ_BENCH_TOKENS
 #define CJ_BENCH_TOKENS 512

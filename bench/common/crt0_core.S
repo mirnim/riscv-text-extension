@@ -2,8 +2,9 @@
  * main's return value (0 = pass) is stored in bench_result, so the
  * testbench or a waveform can check it.  1 is then stored at address 4096
  * (the testbench's mem[1024]), pass or fail, which makes it $finish.  sp is
- * left as the core resets it (as for ../start.s) unless CORE_STACK_TOP is
- * defined. */
+ * set to CORE_STACK_TOP (build.sh passes 0x4000 by default): a program loaded
+ * over UART keeps the previous program's register values, so it can't rely on
+ * the core's reset state. */
 .section .text.init
 .globl _start
 _start:

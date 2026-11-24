@@ -10,7 +10,7 @@
 # Usage: [EXTRA=-D...] [PAYLOAD=file] [CPU_DIR=dir] ./run_bench.sh TARGET|all [qemu|core] [ITERS] [VARIANT...]
 #   e.g. ./run_bench.sh corejson          all variants, 1 iteration, QEMU
 #        ./run_bench.sh corejson core     the same on the core
-#        PAYLOAD=payload_iot.json ./run_bench.sh corejson   another payload of the target
+#        PAYLOAD=payload_webapp.json ./run_bench.sh corejson   another payload of the target
 #        ./run_bench.sh libb64 5 base b   two variants, 5 iterations
 set -eo pipefail
 cd "$(dirname "$0")"

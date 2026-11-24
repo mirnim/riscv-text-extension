@@ -9,7 +9,7 @@ several *variants* of its source, so an edited copy can be compared with the ori
 ./run_bench.sh libb64 5 base b     # chosen variants, 5 iterations
 ./run_bench.sh all                 # every target
 ./build.sh picohttpparser          # build only: build/picohttpparser/<variant>.elf
-PAYLOAD=payload_iot.json ./run_bench.sh corejson   # another payload file of the target
+PAYLOAD=payload_webapp.json ./run_bench.sh corejson   # another payload file of the target
 ./run_bench.sh corejson core       # on the riscv_cpu RTL instead of QEMU (see below)
 ```
 
@@ -21,11 +21,55 @@ Verilator testbench like `../verilog_test.sh`, printing its output. The simulato
 built once per run. `main`'s result (0 = pass) is stored at `bench_result`, then
 1 is stored at address 4096 (the testbench's `mem[1024]`) to end the simulation; the
 addresses of `bench_begin`/`bench_end` (the timed region) are printed per variant.
-`sp` is left as the core resets it, as with `../start.s`; set `CORE_STACK_TOP=0x...`
-to initialise it.
+`sp` is set to `CORE_STACK_TOP` (default 0x4000, the top of the 16 KB data memory).
+Core builds also define `BENCH_CORE`: the harness then drives the core's I/O registers
+(below) and ends with a `RESULT` line over the UART.
 
 A variant that fails (parser rejected the payload, wrong decoded bytes) is
 reported as `FAILED`; the others still run.
+
+## Running on the FPGA
+
+The FPGA build of the core (Tang Nano 20K) loads programs over UART instead of rebuilding the
+bitstream: an ESP32-C6 sits between the PC and the FPGA, relays programs, and measures power
+with an INA226 while the program's timed loop runs.
+
+```bash
+python3 tools/fpga_load.py --port COM6 run corejson insn payload_webapp.json --seconds 2
+python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv     # every target/variant/payload
+```
+
+Each run builds with `RUNNER=core`, sends the image, and prints the result, e.g.
+`RESULT corejson insn payload_webapp.json pass=1 cycles=... iters=2000 window_ms=... avg_mW=... idle_mW=...`.
+`cycles` is the core's cycle counter around the ITERS loop (the simulation's timed count plus
+about 10 cycles of call overhead); energy per run is `(avg_mW - idle_mW) * window_ms / iters`.
+Give each run a window of 1 s or more (`--seconds`, or a fixed `--iters`): the INA226 averages
+over about 35 ms per sample, and one iteration lasts only 0.02-2 ms at 27 MHz.
+
+I/O registers (both cores; stores there don't reach the RAM):
+
+| Address | Access | Register |
+|---|---|---|
+| 0x1000_0000 | write | UART transmit (byte) |
+| 0x1000_0004 | read | UART status, bit 0 = busy |
+| 0x1000_0008 | read | cycle counter (32 bits, free-running) |
+| 0x1000_000C | write | measure pin (bit 0) |
+
+Hardware configurations: `constants.sv` (both cores) has one switch per instruction group,
+`ENABLE_MUL`, `ENABLE_DIV`, `ENABLE_ZBA`, `ENABLE_ZBB`, `ENABLE_ZBS`, `ENABLE_CTZ` (`ctz` alone,
+which the `insn` variants use, for builds without Zbb) and `ENABLE_CUSTOM`. A disabled
+instruction decodes as a no-op and its hardware is left out of synthesis. To compare energy
+including the hardware's cost, build one bitstream per configuration and run each variant only
+on its own: `base`/`simd` on RV32IM, `b` on RV32IM + Zba/Zbb/Zbs, `insn` on RV32IM + custom +
+`ctz`. On other configurations a variant may hang, fail, or even pass through its fallback code
+(a custom instruction that does nothing fails the code's check and the byte-at-a-time path
+runs), so `pass=1` alone doesn't show the instructions were used.
+
+The FPGA's loader (`program_loader.sv`) takes a frame `"RVLD"`, word count (u32 LE), the words,
+and their sum mod 2^32 (u32 LE). It holds the core in reset, writes each word into both the
+instruction and data memory, answers `OK` or `ERR` on its own line, and on `OK` restarts the core
+at address 0. After `ERR` the core stays in reset until the next good frame. A frame may arrive
+at any time, also while a program runs.
 
 ## Layout
 
@@ -35,14 +79,10 @@ tools/             cycles.py, gen_payload.py, analyze*.py
 targets/<name>/
   bench.conf       which sources to build, payload file, -march per variant
   adapter.c        bench_run(): calls the library once on the payload
-  payload.*        input data, embedded into the ELF at build time (libb64 embeds
-                   its base64 text and decodes it: PAYLOAD_BASE64=1 in bench.conf)
-  payload_iot.*    larger, IoT-style input (pretty-printed JSON with Korean text,
-                   a ~900-byte HTTP request, ~1 KB of text for base64); pick it with PAYLOAD=
-  payload_emb_*    typical embedded traffic: compact JSON (MQTT telemetry, AWS IoT
-                   shadow, device config), device HTTP requests (telemetry POST, OTA
-                   range GET), base64 of Basic-auth credentials, a 48-byte key, an
-                   800-byte certificate-sized blob
+  payload*.*       input data, embedded into the ELF at build time (libb64 embeds
+                   its base64 text and decodes it: PAYLOAD_BASE64=1 in bench.conf).
+                   All are real, published data; PAYLOAD_SOURCES.md gives the
+                   source, license and any change for each. Pick one with PAYLOAD=
   src/             one copy of the library source per variant (<file>_<variant>.c)
   include/         the library's headers
 third_party/       rv32-newlib.tgz (C library for toolchains that ship without one)
@@ -139,7 +179,7 @@ like coreJSON's `JSON_Validate()` (bench with `EXTRA=-DCJ_BENCH_VALIDATE`).
   aligned loads only, edge words built from their in-buffer bytes. No recursion.
 - It accepts exactly what coreJSON accepts except where coreJSON is wrong: coreJSON also
   accepts a value followed by `{` or `[` without a comma, e.g. `{"a":5{}}`.
-- On the core, `-DCJ_BENCH_TOKENS=160` keeps the token array inside the 16 KB data memory.
+- On the core, `-DCJ_BENCH_TOKENS=176` keeps the token array inside the 16 KB data memory.
 
 A two-stage HTTP parser was not added: per byte, stage 1 would cost about what
 picohttpparser's `insn` variant already spends in total (header values are long and
