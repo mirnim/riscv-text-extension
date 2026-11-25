@@ -71,41 +71,6 @@ if [ $RUNNER = core ]; then
   done
   exit $status
 fi
-if [ -z "$TARGET" ] || [ ! -f "targets/$TARGET/bench.conf" ]; then
-  echo "usage: ./run_bench.sh TARGET|all [qemu|core] [ITERS] [VARIANT...]   targets: $(ls targets | tr '\n' ' ')" >&2
-  exit 1
-fi
-RUNNER=qemu
-case $1 in qemu|core) RUNNER=$1; shift ;; esac
-ITERS=${1:-1}
-shift || true
-
-EXTRA="-DITERS=$ITERS $EXTRA" RUNNER=$RUNNER bash build.sh "$TARGET" "$@" > /dev/null
-OUT=build/$TARGET
-[ $RUNNER = core ] && OUT=build/core/$TARGET
-NBYTES=$(sed -n 's/^#define PAYLOAD_LEN \([0-9]*\)$/\1/p' "$OUT/payload.h")
-echo "$TARGET: $NBYTES-byte payload, $ITERS iteration(s), on $RUNNER"
-
-if [ $RUNNER = core ]; then
-  CPU_DIR=${CPU_DIR:-../../riscv_cpu}
-  if [ ! -f "$CPU_DIR/files.f" ]; then
-    echo "run_bench.sh: no riscv_cpu checkout at $CPU_DIR (set CPU_DIR)" >&2
-    exit 1
-  fi
-  CPU_DIR=$(cd "$CPU_DIR" && pwd)
-  # Build the simulator once (as ../verilog_test.sh); each variant only swaps program_hex.txt.
-  (cd "$CPU_DIR" && verilator --binary --timing --top-module testbench -f files.f --trace > /dev/null)
-  status=0
-  for v in $(cat "$OUT/variants"); do
-    elf=$OUT/$v.elf
-    addr() { riscv64-unknown-elf-nm "$elf" | awk -v s="$1" '$3 == s { print "0x" $1 }'; }
-    echo "$elf: $(wc -l < "$OUT/$v.hex") words; bench_begin $(addr bench_begin), bench_end $(addr bench_end)," \
-         "result (0 = pass) stored at $(addr bench_result)"
-    cp "$OUT/$v.hex" "$CPU_DIR/program_hex.txt"
-    (cd "$CPU_DIR" && ./obj_dir/Vtestbench) 2>&1 | sed 's/^/  /' || { echo "  ^ FAILED: simulator exit ${PIPESTATUS[0]}"; status=1; }
-  done
-  exit $status
-fi
 
 status=0
 for v in $(cat "$OUT/variants"); do

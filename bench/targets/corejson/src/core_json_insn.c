@@ -107,6 +107,19 @@ static inline uint32_t tcorl(uint32_t x,
     return r;
 }
 
+/* UTF8SEQ: bit i set if lane i of cur breaks a UTF-8 multi-byte sequence,
+ * given the 3 bytes before it (the top 3 lanes of prev, the previous word):
+ * a continuation byte where none is expected or the reverse, or the byte
+ * after E0 / ED / F0 / F4 outside A0-BF / 80-9F / 90-BF / 80-8F. */
+static inline uint32_t utf8seq(uint32_t cur,
+                               uint32_t prev)
+{
+    uint32_t r;
+
+    __asm__ (".insn r 0x0B, 3, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
+    return r;
+}
+
 /* Strings and digit runs are checked bytewise for up to this many chars
  * before switching to words.  0 (words straight away) measured fastest on
  * both payload.json and payload_iot.json. */
@@ -337,144 +350,6 @@ __attribute__((always_inline)) static inline void skipSpace(const char *buf,
 }
 
 /**
- * @brief Advance buffer index beyond a UTF-8 code point.
- *
- * @param[in] buf  The buffer to parse.
- * @param[in,out] start  The index at which to begin.
- * @param[in] max  The size of the buffer.
- *
- * @return true if a valid code point was present;
- * false otherwise.
- *
- * 00-7F    Single-byte character
- * 80-BF    Trailing byte
- * C0-DF    Leading byte of two-byte character
- * E0-EF    Leading byte of three-byte character
- * F0-F7    Leading byte of four-byte character
- * F8-FB    Illegal (formerly leading byte of five-byte character)
- * FC-FD    Illegal (formerly leading byte of six-byte character)
- * FE-FF    Illegal
- *
- * The octet values C0, C1, and F5 to FF are illegal, since C0 and C1
- * would introduce a non-shortest sequence, and F5 or above would
- * introduce a value greater than the last code point, 0x10FFFF.
- */
-static bool skipUTF8MultiByte(const char *buf,
-                              size_t *start,
-                              size_t max)
-{
-    bool ret = false;
-    size_t i = 0U;
-    uint32_t w = 0U, lead = 0U, second = 0U;
-
-    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
-
-    i = *start;
-    coreJSON_ASSERT(i < max);
-    coreJSON_ASSERT(!isascii_(buf[i]));
-
-    /* The whole sequence is checked from one word: lane 0 is the leading
-     * byte, lanes 1-3 the trailing bytes. */
-    w = loadWordAt(buf, i, max);
-    lead = w & 0xFFU;
-    second = (w >> 8) & 0xFFU;
-
-    if ((lead > 0xC1U) && (lead < 0xF5U))
-    {
-        size_t length = 0U;
-        uint32_t trail = 0U;              /* top two bits of each trailing byte */
-        uint32_t lo = 0x80U, hi = 0xBFU; /* range of the second byte */
-
-        if (lead < 0xE0U)
-        {
-            length = 2U;
-            trail = 0x0000C000U;
-        }
-        else if (lead < 0xF0U)
-        {
-            length = 3U;
-            trail = 0x00C0C000U;
-
-            if (lead == 0xE0U)
-            {
-                lo = 0xA0U; /* below U+0800: not the shortest form */
-            }
-            else if (lead == 0xEDU)
-            {
-                hi = 0x9FU; /* U+D800 to U+DFFF: surrogates */
-            }
-            else
-            {
-                /* MISRA 15.7 */
-            }
-        }
-        else
-        {
-            length = 4U;
-            trail = 0xC0C0C000U;
-
-            if (lead == 0xF0U)
-            {
-                lo = 0x90U; /* below U+10000: not the shortest form */
-            }
-            else if (lead == 0xF4U)
-            {
-                hi = 0x8FU; /* above U+10FFFF */
-            }
-            else
-            {
-                /* MISRA 15.7 */
-            }
-        }
-
-        /* Trailing bytes must match 10xxxxxx and lie inside the buffer. */
-        if (((w & trail) == (trail & W_HIGHS)) &&
-            ((second - lo) <= (hi - lo)) &&
-            (length <= (max - i)))
-        {
-            *start = i + length;
-            ret = true;
-        }
-    }
-
-    return ret;
-}
-
-/**
- * @brief Advance buffer index beyond an ASCII or UTF-8 code point.
- *
- * @param[in] buf  The buffer to parse.
- * @param[in,out] start  The index at which to begin.
- * @param[in] max  The size of the buffer.
- *
- * @return true if a valid code point was present;
- * false otherwise.
- */
-static bool skipUTF8(const char *buf,
-                     size_t *start,
-                     size_t max)
-{
-    bool ret = false;
-
-    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
-
-    if (*start < max)
-    {
-        if (isascii_(buf[*start]))
-        {
-            *start += 1U;
-            ret = true;
-        }
-        else
-        {
-            ret = skipUTF8MultiByte(buf, start, max);
-        }
-    }
-
-    return ret;
-}
-
-/**
  * @brief Convert four hexadecimal characters, packed in a word, to an integer.
  *
  * @param[in] x  The characters; lane 0 is the most significant digit.
@@ -669,6 +544,102 @@ static bool skipEscape(const char *buf,
     return ret;
 }
 
+/* Stops a UTF-8 run: a control char, '"' or '\\' (bytes past the end of
+ * the buffer read as 0, a control char). */
+#define UTF8_RUN_STOP_PAT TCOR_PAT(0x00U, 0x1FU, '"', '\\')
+/* Bytes that are never valid in UTF-8: C0, C1 and F5-FF. */
+#define UTF8_BAD_PAT TCOR_PAT(0xF5U, 0xFFU, 0xC0U, 0xC1U)
+
+/* The aligned word at a, reading only its bytes inside buf[0..max); the
+ * others are 0. */
+static inline uint32_t loadWordIn(const char *buf,
+                                  const char *a,
+                                  size_t max)
+{
+    uint32_t w = 0U;
+    uint32_t k = 0U;
+
+    if (wordInside_(a, buf, &buf[max]))
+    {
+        w = loadWord(a);
+    }
+    else
+    {
+        for (k = 0U; k < 4U; k++)
+        {
+            uintptr_t q = (uintptr_t)a + k;
+
+            if ((q >= (uintptr_t)buf) && (q < (uintptr_t)&buf[max]))
+            {
+                w |= (uint32_t)(uint8_t)a[k] << (8U * k);
+            }
+        }
+    }
+
+    return w;
+}
+
+/**
+ * @brief Skip string text that holds non-ASCII chars, a word at a time.
+ *
+ * Each aligned word is checked with UTF8SEQ, which flags a byte that breaks
+ * a multi-byte sequence given the bytes before it, and one TCOR for bytes
+ * never valid in UTF-8.  The run ends at the first control char, '"' or
+ * '\\', which the caller handles; a sequence cut short by that char is
+ * flagged at its lane.  Lanes before buf[*start] are only context: they hold
+ * complete chars already checked.
+ *
+ * @param[in] buf  The buffer to parse.
+ * @param[in,out] start  The index of a non-ASCII char; on success, the index
+ * of the char that ends the run (max at the end of the buffer).
+ * @param[in] max  The size of the buffer.
+ *
+ * @return true if the run was valid UTF-8; false otherwise.
+ */
+static bool skipUTF8Run(const char *buf,
+                        size_t *start,
+                        size_t max)
+{
+    bool ret = false;
+    const char *p = &buf[*start];
+    uint32_t off = wordOffset(p);
+    const char *a = &p[-(ptrdiff_t)off];
+    uint32_t keep = (0xFU << off) & 0xFU; /* lanes at or after p */
+    uint32_t prev = loadWordIn(buf, &a[-4], max);
+
+    for (;;)
+    {
+        uint32_t w = loadWordIn(buf, a, max);
+        uint32_t stop = tcor(w, UTF8_RUN_STOP_PAT) & keep;
+        uint32_t bad = (utf8seq(w, prev) | tcor(w, UTF8_BAD_PAT)) & keep;
+
+        if (stop != 0U)
+        {
+            /* lanes up to and including the first stop */
+            uint32_t upTo = ((stop & (0U - stop)) << 1) - 1U;
+
+            if ((bad & upTo) == 0U)
+            {
+                *start = (size_t)(a - buf) + firstByte(stop);
+                ret = true;
+            }
+
+            break;
+        }
+
+        if (bad != 0U)
+        {
+            break;
+        }
+
+        prev = w;
+        a = &a[4];
+        keep = 0xFU;
+    }
+
+    return ret;
+}
+
 /* Scalar form of stringStopMask() for one char. */
 #define isStringStop_(c) \
     ((((uint8_t)(c) - 0x20U) >= 0x60U) || ((c) == '"') || ((c) == '\\'))
@@ -735,7 +706,9 @@ __attribute__((noinline)) static bool skipStringRest(const char *buf,
                 status = -1;
                 break;
             }
-            else if (skipUTF8(buf, &j, max) != true)
+            /* Non-ASCII: check the text from here to the next control
+             * char, '"' or '\\' as UTF-8, a word at a time. */
+            else if (skipUTF8Run(buf, &j, max) != true)
             {
                 status = -1;
                 break;
