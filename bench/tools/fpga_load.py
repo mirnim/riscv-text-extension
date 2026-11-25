@@ -11,7 +11,7 @@ The FPGA writes the words into instruction and data memory, then restarts the co
 
 Usage:
   python3 tools/fpga_load.py --port COM6 load build/core/corejson/insn.bin
-  python3 tools/fpga_load.py --port COM6 run corejson insn payload_webapp.json --seconds 2
+  python3 tools/fpga_load.py --port COM6 run corejson insn payload_wot_ventilator.json --seconds 2
   python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv
   (--seconds runs each program once with ITERS=1 to get its cycles, then picks ITERS so the
    measured window lasts that long at --clk-mhz, default 27; or give a fixed --iters)
@@ -22,14 +22,14 @@ the bench directory's WSL path). Needs pyserial (pip install pyserial) for the s
 import argparse, csv, math, os, re, struct, subprocess, sys, time
 
 BENCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TARGETS = ["libb64", "corejson", "picohttpparser", "custom_json"]
+TARGETS = ["libb64", "corejson", "custom_json", "picohttpparser"]
 
 
 def frame(image):
     image += bytes((-len(image)) % 4)
     words = struct.unpack("<%dI" % (len(image) // 4), image)
-    if not 0 < len(words) <= 4096:
-        raise ValueError("image must be 1..4096 words (16 KB), got %d" % len(words))
+    if not 0 < len(words) <= 8192:
+        raise ValueError("image must be 1..8192 words (32 KB), got %d" % len(words))
     return b"RVLD" + struct.pack("<I", len(words)) + image + struct.pack("<I", sum(words) & 0xFFFFFFFF)
 
 
@@ -44,7 +44,7 @@ def payloads(target):
 
 
 def build(target, variant, payload, iters, wsl_bench):
-    extra = "-DITERS=%d" % iters + (" -DCJ_BENCH_TOKENS=176" if target == "custom_json" else "")
+    extra = "-DITERS=%d" % iters
     env = "RUNNER=core PAYLOAD=%s EXTRA='%s'" % (payload, extra)
     # ~/riscv/bin first: a non-interactive WSL shell skips ~/.bashrc and would find
     # /usr/bin's older riscv64-unknown-elf-gcc, which compiles different code.

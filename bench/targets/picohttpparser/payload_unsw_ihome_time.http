@@ -1,0 +1,4 @@
+GET /time?tz=Australia/Sydney HTTP/1.1
+Host: api.evrythng.com
+User-Agent: WMSDK
+

@@ -74,9 +74,9 @@
  * it, so the lowest flagged lane is always the first real hit.
  *
  * Words are loaded from 4-byte-aligned addresses only, and no load touches a
- * byte outside [buf, buf_end): the scanners do not know where the buffer
- * starts, so an unaligned first word is built from its bytes at or after
- * *buf, one by one, and so are the 1-3 bytes left at the end.
+ * byte outside [buf, buf_end): the 0-3 bytes before the first aligned word and
+ * the 1-3 bytes after the last whole one are tested one at a time, which is
+ * cheaper than building a partial word from them.
  */
 #define SWAR_ONES 0x01010101u
 #define SWAR_HIGHS 0x80808080u
@@ -87,18 +87,6 @@ static inline uint32_t swar_load(const char *p)
 {
     uint32_t w;
     __builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
-    return w;
-}
-
-/* q[0..n-1] as the low lanes of a word, other lanes 0; 1 <= n <= 3. */
-static inline uint32_t swar_load_bytes(const char *q, size_t n)
-{
-    uint32_t w = (unsigned char)q[0];
-    if (n > 1) {
-        w |= (uint32_t)(unsigned char)q[1] << 8;
-        if (n > 2)
-            w |= (uint32_t)(unsigned char)q[2] << 16;
-    }
     return w;
 }
 
@@ -135,55 +123,46 @@ static inline uint32_t swar_not_name_mask(uint32_t x)
     return ((~letter & not_dash) | x) & SWAR_HIGHS;
 }
 
+/* The same tests on one char, for the bytes before the first aligned word and
+ * after the last whole one. */
+#define HIT_NONPRINTABLE(c) (!IS_PRINTABLE_ASCII(c))
+#define HIT_TARGET_END(c) ((unsigned char)(c) <= 040 || (c) == 0177)
+#define HIT_NOT_NAME(c) (((unsigned char)(c) | 040) - 'a' >= 26u && (c) != '-')
+
 /*
- * The first char in [buf, buf_end) flagged by MASK, or buf_end.  The first
- * word holds *buf in lane 0: the aligned word at buf if it fits, else the
- * bytes up to the next aligned word.  Whole words follow, then the 1-3 bytes
- * left at the end, if any.  Lanes past what was read are 0, and a hit in a
- * lane past buf_end means no hit.
+ * The first char in [buf, buf_end) flagged by MASK, or buf_end.  Bytes before
+ * the first aligned word are tested one by one with HIT, like the original byte
+ * loop; whole words follow, then the 1-3 bytes left at the end, one by one.
  */
-#define SWAR_FINDCHAR(name, MASK)                                                                                                  \
+#define SWAR_FINDCHAR(name, MASK, HIT)                                                                                             \
     static inline const char *name(const char *buf, const char *buf_end)                                                           \
     {                                                                                                                              \
-        size_t n = (size_t)((0u - (uintptr_t)buf) & 3); /* bytes to the next aligned word */                                     \
-        const char *a = buf + n;                                                                                                   \
         uint32_t x, m;                                                                                                             \
-        if (buf >= buf_end)                                                                                                        \
-            return buf_end;                                                                                                        \
-        if (n == 0)                                                                                                                \
-            n = 4;                                                                                                                 \
-        if (buf_end - buf < (ptrdiff_t)n)                                                                                          \
-            n = (size_t)(buf_end - buf);                                                                                           \
-        x = n == 4 ? swar_load(buf) : swar_load_bytes(buf, n);                                                                     \
-        m = MASK(x) & (0xffffffffu >> (8 * (4 - n)));                                                                              \
-        if (m == 0) {                                                                                                              \
-            if (a == buf)                                                                                                          \
-                a += 4;                                                                                                            \
-            /* whole words, each loaded a step ahead so the load latency overlaps the loop branch */                             \
-            if (buf_end - a >= 4) {                                                                                                \
-                x = swar_load(a);                                                                                                  \
-                while ((m = MASK(x)) == 0) {                                                                                       \
-                    a += 4;                                                                                                        \
-                    if (buf_end - a < 4)                                                                                           \
-                        break;                                                                                                     \
-                    x = swar_load(a);                                                                                              \
-                }                                                                                                                  \
-            }                                                                                                                      \
-            if (m == 0) {                                                                                                          \
-                if (a >= buf_end)                                                                                                  \
-                    return buf_end;                                                                                                \
-                if ((m = MASK(swar_load_bytes(a, (size_t)(buf_end - a)))) == 0)                                                    \
-                    return buf_end;                                                                                                \
-            }                                                                                                                      \
-            buf = a;                                                                                                               \
+        while (((uintptr_t)buf & 3) != 0) {                                                                                        \
+            if (buf == buf_end || HIT(*buf))                                                                                       \
+                return buf;                                                                                                        \
+            ++buf;                                                                                                                 \
         }                                                                                                                          \
-        buf += swar_first_byte(m);                                                                                                 \
-        return buf < buf_end ? buf : buf_end;                                                                                      \
+        /* whole words, each loaded a step ahead so the load latency overlaps the loop branch */                                   \
+        if (buf_end - buf >= 4) {                                                                                                  \
+            x = swar_load(buf);                                                                                                    \
+            while ((m = MASK(x)) == 0) {                                                                                           \
+                buf += 4;                                                                                                          \
+                if (buf_end - buf < 4)                                                                                             \
+                    break;                                                                                                         \
+                x = swar_load(buf);                                                                                                \
+            }                                                                                                                      \
+            if (m != 0)                                                                                                            \
+                return buf + swar_first_byte(m);                                                                                   \
+        }                                                                                                                          \
+        while (buf != buf_end && !HIT(*buf))                                                                                       \
+            ++buf;                                                                                                                 \
+        return buf;                                                                                                                \
     }
 
-SWAR_FINDCHAR(findchar_nonprintable, swar_nonprintable_mask)
-SWAR_FINDCHAR(findchar_target_end, swar_target_end_mask)
-SWAR_FINDCHAR(findchar_not_name, swar_not_name_mask)
+SWAR_FINDCHAR(findchar_nonprintable, swar_nonprintable_mask, HIT_NONPRINTABLE)
+SWAR_FINDCHAR(findchar_target_end, swar_target_end_mask, HIT_TARGET_END)
+SWAR_FINDCHAR(findchar_not_name, swar_not_name_mask, HIT_NOT_NAME)
 #endif
 
 #define CHECK_EOF()                                                                                                                \
@@ -273,7 +252,10 @@ static const char *findchar_fast(const char *buf, const char *buf_end, const cha
     return buf;
 }
 
-static const char *get_token_to_eol(const char *buf, const char *buf_end, const char **token, size_t *token_len, int *ret)
+/* Always inlined (also parse_token()): out of line, every call would rebuild
+ * the scanners' constants. */
+__attribute__((always_inline)) static inline const char *get_token_to_eol(const char *buf, const char *buf_end, const char **token,
+                                                                          size_t *token_len, int *ret)
 {
     const char *token_start = buf;
 
@@ -370,8 +352,9 @@ static const char *is_complete(const char *buf, const char *buf_end, size_t last
     } while (0)
 
 /* returned pointer is always within [buf, buf_end), or null */
-static const char *parse_token(const char *buf, const char *buf_end, const char **token, size_t *token_len, char next_char,
-                               int *ret)
+__attribute__((always_inline)) static inline const char *parse_token(const char *buf, const char *buf_end, const char **token,
+                                                                     size_t *token_len, char next_char,
+                                                                     int *ret)
 {
     /* We use pcmpestri to detect non-token characters. This instruction can take no more than eight character ranges (8*2*8=128
      * bits that is the size of a SSE register). Due to this restriction, characters `|` and `~` are handled in the slow loop. */
@@ -391,9 +374,11 @@ static const char *parse_token(const char *buf, const char *buf_end, const char 
     }
     while (1) {
 #ifndef __SSE4_2__
-        /* skip letters and '-' a word at a time */
-        buf = findchar_not_name(buf, buf_end);
-        CHECK_EOF();
+        /* skip letters and '-' a word at a time once buf is word aligned */
+        if (((uintptr_t)buf & 3) == 0) {
+            buf = findchar_not_name(buf, buf_end);
+            CHECK_EOF();
+        }
 #endif
         if (*buf == next_char) {
             break;

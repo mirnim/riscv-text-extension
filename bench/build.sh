@@ -3,10 +3,11 @@
 # Settings come from targets/TARGET/bench.conf (see README.md).
 #
 # Usage: [EXTRA=-D...] [NEWLIB=dir] [PAYLOAD=file] [RUNNER=qemu|core] ./build.sh TARGET [VARIANT...]
-#   PAYLOAD overrides bench.conf's payload, e.g. PAYLOAD=payload_webapp.json
+#   PAYLOAD overrides bench.conf's payload, e.g. PAYLOAD=payload_wot_ventilator.json
 #   RUNNER=core builds for the riscv_cpu core instead of QEMU: code at address 0,
 #   output in build/core/TARGET/, plus VARIANT.hex in program_hex.txt format.
-#   CORE_STACK_TOP=0x... sets sp at start-up (default 0x4000, the top of the 16 KB data memory;
+#   CORE_STACK_TOP=0x... sets sp at start-up (default 0x7FF0, just below the done flag at
+#   0x7FFC, the last word of the core's 32 KB memory;
 #   set it even though the core's registers start at 0: a program loaded over UART starts
 #   with whatever the previous program left in them). Core builds also get -DBENCH_CORE,
 #   which makes the harness toggle the measure pin and print a RESULT line over the UART.
@@ -50,7 +51,7 @@ CRT0=common/crt0.S
 if [ "$RUNNER" = core ]; then
   LINK="-nostartfiles -T common/linker_core.ld -Wl,--gc-sections -specs=nosys.specs"
   CRT0=common/crt0_core.S
-  COMMON="$COMMON -DCORE_STACK_TOP=${CORE_STACK_TOP:-0x4000} -DBENCH_CORE"
+  COMMON="$COMMON -DCORE_STACK_TOP=${CORE_STACK_TOP:-0x7FF0} -DBENCH_CORE"
 fi
 
 mkdir -p "$OUT"

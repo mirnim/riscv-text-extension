@@ -1,0 +1,4 @@
+GET /setinfo.asp?PrI=0.0.0.0&PrP=34100&mac=00626E51272E&ut=Camera&fw=0.0.0.0&apv=2.11.1.9&sn=00626E51272E HTTP/1.1
+User-Agent: I
+Host: connect.insteon.com
+

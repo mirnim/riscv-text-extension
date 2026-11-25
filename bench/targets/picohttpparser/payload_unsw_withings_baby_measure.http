@@ -1,0 +1,9 @@
+POST /cgi-bin/measure HTTP/1.1
+User-Agent: Withings UserAgent
+Host: babyws.withings.net
+Accept: */*
+Content-Length: 1647
+Content-Type: application/x-www-form-urlencoded
+Expect: 100-continue
+
+action=batchstore&sessionid=9404-86d810af-3b2291ee&attribstatus=0&devtype=2&category=1&measuregrps={"measuregrps":[{"meastime":1475243829,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3700,"type":15,"unit":-2},{"value":2654,"type":17,"unit":-2}]},{"meastime":1475243889,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2655,"type":17,"unit":-2}]},{"meastime":1475243949,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2672,"type":17,"unit":-2}]},{"meastime":1475244009,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2634,"type":17,"unit":-2}]},{"meastime":1475244069,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2652,"type":17,"unit":-2}]},{"meastime":1475244129,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2762,"type":17,"unit":-2}]},{"meastime":1475244190,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2595,"type":17,"unit":-2}]},{"meastime":1475244250,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2662,"type":17,"unit":-2}]},{"meastime":1475244310,"measures":[{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2585,"type":17,"unit":-2}]},{"meastime":1475244370,"measures":[{"value":2322,"type":12,"unit":-2},{"value":3273,"type":13,"unit":-2},{"value":-3600,"type":14,"unit":-2},{"value":-3600,"type":15,"unit":-2},{"value":2748,"type":17,"unit":-2}]}]}&getcreatedmeasgrps=1

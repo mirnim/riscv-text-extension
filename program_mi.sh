@@ -5,15 +5,15 @@
 # Usage: [DEPTH=n] ./program_mi.sh [IN] [OUT]
 #   IN     default ../riscv_cpu/program_hex.txt
 #   OUT    default IN with .txt replaced by .mi
-#   DEPTH  words in the memory (default 4096: the core's 16 KB instruction and
-#          data memories); the file is zero-padded to it
+#   DEPTH  words in the memory (default 8192: the core's 32 KB unified memory);
+#          the file is zero-padded to it
 # Short lines (the last, partial word of the image) are zero-extended, as
 # $readmemh reads them.
 set -e
 cd "$(dirname "$0")"
 IN=${1:-../riscv_cpu/program_hex.txt}
 OUT=${2:-${IN%.txt}.mi}
-python3 - "$IN" "$OUT" "${DEPTH:-4096}" <<'EOF'
+python3 - "$IN" "$OUT" "${DEPTH:-8192}" <<'EOF'
 import re, sys
 src, dst, depth = sys.argv[1], sys.argv[2], int(sys.argv[3])
 words = []

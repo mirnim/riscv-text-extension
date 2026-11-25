@@ -1,5 +1,5 @@
-# Records the bytes of one HTTP request: python3 tools/capture_http.py PORT OUT_FILE
-# (used for payload_aws_publish.http, see PAYLOAD_SOURCES.md)
+# Records the bytes of one HTTP request: python3 capture_http.py PORT OUT_FILE
+# (used for payload_aws_publish.http, see PAYLOAD_SOURCES.md in this folder)
 import socket, sys
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1)
