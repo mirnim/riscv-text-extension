@@ -223,8 +223,7 @@ module instruction_decode import constants::*; (
                         case (funct3)
                             3'b000: alu_op = ALU_TCOR;
                             3'b001: alu_op = ALU_TCORL;
-                            3'b010: alu_op = ALU_PACK6;
-                            3'b011: alu_op = ALU_UTF8_SEQ;
+                            3'b010: alu_op = ALU_UTF8_SEQ;
                             default:;
                         endcase
                     end
@@ -233,5 +232,11 @@ module instruction_decode import constants::*; (
             end
             default: ;
         endcase
+
+        if (!alu_op_enabled(alu_op)) begin
+            reg_write = 0;
+            writeback_type = WRITEBACK_NONE;
+            alu_op = ALU_NONE;
+        end
     end
 endmodule

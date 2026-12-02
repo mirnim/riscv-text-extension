@@ -1,6 +1,9 @@
 module core import constants::*; (
     input logic clk,
-    input logic rst
+    input logic rst,
+
+    output logic uart_tx,
+    output logic measure
 );
 
     // #region IF
@@ -22,11 +25,7 @@ module core import constants::*; (
 
     logic [31:0] if_instruction;
 
-    instruction_fetch if_module(
-        .pc(if_pc),
-        .pc_plus_4(if_pc_plus_4),
-        .instruction(if_instruction)
-    );
+    assign if_pc_plus_4 = if_pc + 4;
 
     // #endregion IF
 
@@ -247,11 +246,12 @@ module core import constants::*; (
     logic [31:0] ex_alu_result;
 
     logic [31:0] ex_div_result;
+    wire alu_op_enum ex_enabled_alu_op = alu_op_enabled(ex_alu_op) ? ex_alu_op : ALU_NONE;
 
     divider div_module(
         .clk(clk),
         .rst(rst),
-        .alu_op(ex_alu_op),
+        .alu_op(ex_enabled_alu_op),
         .dividend(ex_source1_data),
         .divisor(ex_source2_data),
         .stall(div_stall),
@@ -259,7 +259,7 @@ module core import constants::*; (
     );
 
     alu alu_module(
-        .alu_op(ex_alu_op),
+        .alu_op(ex_enabled_alu_op),
         .input1(ex_source1_data),
         .input2(ex_source2_data),
         .div_result(ex_div_result),
@@ -330,14 +330,34 @@ module core import constants::*; (
         .load_result(mem_load_result)
     );
 
-    data_memory data_mem(
+    wire mem_is_io = (mem_alu_result[31:28] == 4'h1);
+    wire mem_is_store = (mem_store_type != STORE_NONE);
+    logic [31:0] io_read_data;
+    logic [31:0] mem_ram_read_data;
+
+    io_registers io(
         .clk(clk),
-        .write_enable((mem_store_type != STORE_NONE)),
+        .rst(rst),
+        .write_enable(mem_is_store && mem_is_io),
+        .address(mem_alu_result[3:0]),
+        .write_data(mem_write_data),
+        .read_data(io_read_data),
+        .uart_tx(uart_tx),
+        .measure(measure)
+    );
+
+    memory main_memory(
+        .clk(clk),
+        .fetch_address(if_pc),
+        .instruction(if_instruction),
+        .write_enable(mem_is_store && !mem_is_io),
         .byte_enable(mem_byte_enable),
         .address(mem_alu_result),
         .write_data(mem_write_data),
-        .read_data(mem_read_data)
+        .read_data(mem_ram_read_data)
     );
+
+    assign mem_read_data = mem_is_io ? io_read_data : mem_ram_read_data;
 
     writeback_unit mem_forward_unit(
         .writeback_type(mem_writeback_type),

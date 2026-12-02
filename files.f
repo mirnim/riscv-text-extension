@@ -2,15 +2,15 @@ constants.sv
 
 program_counter.sv
 
-instruction_memory.sv
-instruction_fetch.sv
-data_memory.sv
+memory.sv
 
 register_file.sv
 immediate_generator.sv
 instruction_decode.sv
 
 divider.sv
+uart_transmitter.sv
+io_registers.sv
 alu.sv
 alu_control.sv
 branch_unit.sv

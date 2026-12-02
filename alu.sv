@@ -121,7 +121,6 @@ module alu import constants::*; (
         ALU_TCORL: for (int i = 0; i < 4; i++) begin
             result[i*8 +: 8] = {8{tcor_result[i]}};
         end
-        ALU_PACK6: result = {8'b0, input1[17:16], input1[29:24], input1[11:8], input1[21:18], input1[5:0], input1[13:12]};
         ALU_UTF8_SEQ: result = {28'b0, utf8_result};
         default: ;
         endcase

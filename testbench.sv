@@ -21,15 +21,15 @@ module testbench();
     
     always @(posedge clk) begin
         counter++;
-        if ((counter % 500 == 0)||(risc_v.data_mem.mem[1024] == 1)) begin
+        if ((counter % 500 == 0)||(risc_v.main_memory.mem[8191] == 1)) begin
             $display(
-                "x1=%d #1024 = %d counter = %d",
+                "x1=%d #8191 = %d counter = %d",
                 risc_v.reg_file.registers[1],
-                risc_v.data_mem.mem[1024],
+                risc_v.main_memory.mem[8191],
                 counter
             );
         end
-        if (risc_v.data_mem.mem[1024] == 1) $finish;
+        if (risc_v.main_memory.mem[8191] == 1) $finish;
     end
     initial begin
         #2000000;
