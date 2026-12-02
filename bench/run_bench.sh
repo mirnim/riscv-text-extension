@@ -13,7 +13,7 @@
 #   e.g. ./run_bench.sh corejson          all variants, 1 iteration, QEMU
 #        ./run_bench.sh corejson core     the same on the core
 #        PAYLOAD=payload_wot_ventilator.json ./run_bench.sh corejson   another payload of the target
-#        ./run_bench.sh libb64 5 base b   two variants, 5 iterations
+#        ./run_bench.sh corejson 5 base b   two variants, 5 iterations
 set -eo pipefail
 cd "$(dirname "$0")"
 

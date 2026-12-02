@@ -17,7 +17,7 @@ Timing model, taken from riscv_cpu's RTL:
     instruction enters EX 33 cycles later than it otherwise would. A divisor
     of 0 finishes at once on the core, but the trace has no register values,
     so every division is counted at the full cost.
-  * The core's custom-0 instructions (TCOR, TCORL, PACK6, UTF8SEQ) are 1-cycle
+  * The core's custom-0 instructions (TCOR, TCORL, UTF8SEQ) are 1-cycle
     ALU ops. QEMU traps on them and common/crt0.S emulates them; the trace of
     that emulator (__insn_emu_start..__insn_emu_end) is not counted.
 """

@@ -33,7 +33,7 @@ static inline uint32_t cj_tcor(uint32_t x, uint32_t pat)
 #define CJ_BACKSLASH(x) cj_tcor((x), CJ_PAT('\\', '\\', '\\', '\\'))
 
 #ifndef CJ_NO_UTF8SEQ
-/* UTF8SEQ (funct3 3): bit i set if byte i of cur breaks a UTF-8 multi-byte
+/* UTF8SEQ (funct3 2): bit i set if byte i of cur breaks a UTF-8 multi-byte
  * sequence given the 3 bytes before it, which come from the top of prev:
  * a continuation byte where none is expected or the reverse, or the byte
  * after E0 / ED / F0 / F4 out of its range.  It does not check single bytes
@@ -42,7 +42,7 @@ static inline uint32_t cj_utf8seq(uint32_t cur, uint32_t prev)
 {
     uint32_t r;
 
-    __asm__ (".insn r 0x0B, 3, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
+    __asm__ (".insn r 0x0B, 2, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
     return r;
 }
 

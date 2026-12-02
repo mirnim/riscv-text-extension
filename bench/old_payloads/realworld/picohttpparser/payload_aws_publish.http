@@ -1,7 +1,0 @@
-POST /topics/topic?qos=1 HTTP/1.1
-Host: IoT_data_endpoint:8443
-User-Agent: curl/8.5.0
-Accept: */*
-Content-Length: 29
-Content-Type: application/x-www-form-urlencoded
-

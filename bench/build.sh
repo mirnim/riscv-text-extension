@@ -38,7 +38,6 @@ ARCH_insn=rv32im             # the riscv_cpu core's ISA: RV32IM + its custom-0 i
 SRC=                         # sources relative to $T, single-quoted so $V expands per variant
 PAYLOAD=payload.txt
 KEEP_NEWLINE=0               # 1: keep the payload's trailing newline
-PAYLOAD_BASE64=0             # 1: embed the payload file's base64 text (and the file, as payload_raw)
 CFLAGS=
 . "$T/bench.conf"
 [ -n "$PAYLOAD_OVERRIDE" ] && PAYLOAD=$PAYLOAD_OVERRIDE
@@ -74,7 +73,6 @@ if [ -n "$NEWLIB" ]; then
 fi
 
 KEEP=; [ "$KEEP_NEWLINE" = 1 ] && KEEP=--keep-newline
-[ "$PAYLOAD_BASE64" = 1 ] && KEEP="$KEEP --base64"
 python3 tools/gen_payload.py $KEEP "$T/$PAYLOAD" "$OUT/payload.h"
 
 for V in $VARIANTS; do

@@ -1,1 +1,0 @@
-The RV32I base integer instruction set has 40 instructions. Zba adds address generation (sh1add, sh2add, sh3add), Zbb adds basic bit manipulation (andn, orn, xnor, clz, ctz, cpop, min, max, sext, zext, rol, ror, orc.b, rev8) and Zbs adds single-bit operations (bclr, bext, binv, bset).

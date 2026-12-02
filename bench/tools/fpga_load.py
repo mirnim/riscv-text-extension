@@ -13,6 +13,7 @@ Usage:
   python3 tools/fpga_load.py --port COM6 load build/core/corejson/insn.bin
   python3 tools/fpga_load.py --port COM6 run corejson insn payload_wot_ventilator.json --seconds 2
   python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv
+  python3 tools/fpga_load.py --port COM6 sweep --variants base simd insn   (bitstream without Zba/Zbb/Zbs)
   (--seconds runs each program once with ITERS=1 to get its cycles, then picks ITERS so the
    measured window lasts that long at --clk-mhz, default 27; or give a fixed --iters)
   python3 tools/fpga_load.py frame build/core/corejson/insn.bin out.bin     (no serial port)
@@ -22,7 +23,7 @@ the bench directory's WSL path). Needs pyserial (pip install pyserial) for the s
 import argparse, csv, math, os, re, struct, subprocess, sys, time
 
 BENCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TARGETS = ["libb64", "corejson", "custom_json", "picohttpparser"]
+TARGETS = ["corejson", "custom_json", "picohttpparser"]
 
 
 def frame(image):
@@ -171,6 +172,10 @@ def main():
     run_p = sub.add_parser("run"); run_p.add_argument("target"); run_p.add_argument("variant"); run_p.add_argument("payload")
     sweep_p = sub.add_parser("sweep")
     sweep_p.add_argument("--targets", nargs="*", default=TARGETS); sweep_p.add_argument("--csv", default="fpga_results.csv")
+    sweep_p.add_argument("--variants", nargs="*",
+                         help="only these variants (default: each target's VARIANTS). A bitstream built with some "
+                              "ENABLE_* switches off can't run the variants that use those instructions: e.g. with "
+                              "ENABLE_ZBA/ZBB/ZBS = 0, use --variants base simd insn")
     for s in (run_p, sweep_p):
         s.add_argument("--iters", type=int, default=1, help="iterations of the timed loop (ignored with --seconds)")
         s.add_argument("--seconds", type=float,
@@ -191,11 +196,13 @@ def main():
         print(run_one(link, a.target, a.variant, a.payload, a.iters, a.wsl_bench, a.timeout, a.seconds, a.clk_mhz))
     else:
         keys = ["target", "variant", "payload", "pass", "cycles", "iters", "window_ms", "avg_mW", "idle_mW", "samples"]
-        with open(a.csv, "w", newline="") as f:
+        with open(a.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
             w.writeheader()
             for t in a.targets:
                 for v in bench_conf(t, "VARIANTS", "base b simd insn").split():
+                    if a.variants and v not in a.variants:
+                        continue
                     for pl in payloads(t):
                         try:
                             r = run_one(link, t, v, pl, a.iters, a.wsl_bench, a.timeout, a.seconds, a.clk_mhz)

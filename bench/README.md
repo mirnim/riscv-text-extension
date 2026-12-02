@@ -6,7 +6,7 @@ several *variants* of its source, so an edited copy can be compared with the ori
 
 ```bash
 ./run_bench.sh corejson            # all variants of one target, 1 iteration
-./run_bench.sh libb64 5 base b     # chosen variants, 5 iterations
+./run_bench.sh corejson 5 base b   # chosen variants, 5 iterations
 ./run_bench.sh all                 # every target
 ./build.sh picohttpparser          # build only: build/picohttpparser/<variant>.elf
 PAYLOAD=payload_wot_ventilator.json ./run_bench.sh corejson   # another payload file of the target
@@ -41,6 +41,7 @@ with an INA226 while the program's timed loop runs.
 ```bash
 python3 tools/fpga_load.py --port COM6 run corejson insn payload_wot_ventilator.json --seconds 2
 python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv     # every target/variant/payload
+python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --variants base simd insn   # only what the bitstream runs
 ```
 
 Each run builds with `RUNNER=core`, sends the image, and prints the result, e.g.
@@ -84,10 +85,9 @@ tools/             cycles.py, gen_payload.py, analyze*.py, fpga_load.py,
 targets/<name>/
   bench.conf       which sources to build, payload file, -march per variant
   adapter.c        bench_run(): calls the library once on the payload
-  payload*.*       input data, embedded into the ELF at build time (libb64 embeds
-                   its base64 text and decodes it: PAYLOAD_BASE64=1 in bench.conf).
+  payload*.*       input data, embedded into the ELF at build time.
                    All are published IoT/embedded data (SenML, AWS/Azure IoT docs, W3C WoT,
-                   real device requests from the UNSW IoT traces, CA root certificates):
+                   real device requests from the UNSW IoT traces):
                    payload_<source>_<name>. PAYLOAD_SOURCES.md gives the source, any change
                    and the license for each. Pick one with PAYLOAD=
   src/             one copy of the library source per variant (<file>_<variant>.c)
@@ -110,7 +110,7 @@ inner byte loops with SWAR ("SIMD within a register") code: each step loads a
 char that needs the original per-char handling (which is left unchanged).
 `*_b.c` is the same code with Zbb: `__builtin_ctz` finds that char, `orc.b`
 (inline asm: GCC 13 has no builtin) gives exact byte compares where that is
-shorter, `__builtin_bswap32` (`rev8`) splits base64 groups.
+shorter.
 
 - Loads are 4-byte aligned only, and never touch a byte outside the input:
   where an aligned word would straddle either end of the buffer, only its
@@ -130,15 +130,14 @@ shorter, `__builtin_bswap32` (`rev8`) splits base64 groups.
 
 ## Custom-instruction variants
 
-`*_insn.c` is the `*_simd.c` code with the masks and packing replaced by the
+`*_insn.c` is the `*_simd.c` code with the masks replaced by the
 core's custom-0 instructions (opcode 0x0B, funct7 0, emitted with `.insn r`):
 
 | funct3 | name    | result |
 |--------|---------|--------|
 | 000    | TCOR    | bit i = lane i of rs1 is in the range rs2[7:0] (lo) .. rs2[15:8] (hi), which wraps past 0xFF when lo > hi, or equals rs2[23:16] or rs2[31:24] |
 | 001    | TCORL   | TCOR, but 0xFF in each matching lane instead of one bit |
-| 010    | PACK6   | bits [5:0] of lanes 0-3 (lane 0 first) as a 24-bit string, its 3 bytes in lanes 0-2 in memory order |
-| 011    | UTF8SEQ | bit i = byte i of rs1 breaks a UTF-8 multi-byte sequence given the 3 bytes before it (rs2[31:8], the previous word): a continuation byte where none is expected or the reverse, or the byte after E0 / ED / F0 / F4 outside A0-BF / 80-9F / 90-BF / 80-8F |
+| 010    | UTF8SEQ | bit i = byte i of rs1 breaks a UTF-8 multi-byte sequence given the 3 bytes before it (rs2[31:8], the previous word): a continuation byte where none is expected or the reverse, or the byte after E0 / ED / F0 / F4 outside A0-BF / 80-9F / 90-BF / 80-8F |
 
 - TCOR's mask has one exact bit per lane, so the first hit is Zbb `ctz` of it (standard
   encoding, emitted with inline asm; `-march` stays rv32im, so gcc adds no other Zbb ops).
@@ -147,8 +146,6 @@ core's custom-0 instructions (opcode 0x0B, funct7 0, emitted with `.insn r`):
 - A range with lo > hi wraps: `TCOR_PAT(0x80, 0x1F, ...)` is "< 0x20 or >= 0x80" (control
   chars or non-ASCII) in one TCOR. There is no empty range, so a pattern for one or two
   single chars repeats a char as the range, e.g. `TCOR_PAT('"', '"', '"', '"')`.
-- libb64's decoder stores PACK6's 3 bytes as they are, and selects each lane's mod-64
-  offset with TCORL lane masks (one AND per char class) instead of SWAR bit tricks.
 - coreJSON's `\uXXXX` hex digits are checked with TCORL and packed with shifts, as in
   `*_simd.c`; decimal digits are accumulated with `mul` (RV32IM).
 - The parsers' scans keep TCOR: a 4-bit mask is what finding the first match needs.
@@ -156,7 +153,11 @@ core's custom-0 instructions (opcode 0x0B, funct7 0, emitted with `.insn r`):
   that are never valid (C0, C1, F5-FF) are one TCOR, `TCOR_PAT(0xF5, 0xFF, 0xC0, 0xC1)`.
   Strict validation is `err |= utf8seq(w, prev) | tcor(w, that)` over the words, then
   `utf8seq(0, last)` for a sequence cut off by the end of the input. custom_json uses it
-  (`-DCJ_NO_UTF8SEQ` for the byte-at-a-time checker).
+  (`-DCJ_NO_UTF8SEQ` for the byte-at-a-time checker). coreJSON's `insn` uses it too: at
+  the first non-ASCII char of a string, `skipUTF8Run()` checks the text a word at a time
+  (one TCOR for the next control char, `"` or `\`, plus UTF8SEQ and the TCOR above) up to
+  that char, instead of one multi-byte sequence per call. `b` and `simd` have no
+  equivalent instruction and keep upstream's per-sequence check, as in custom_json.
 
 QEMU does not know these instructions. `common/crt0.S` installs a trap handler that
 emulates them, and `tools/cycles.py` leaves the handler out, so each one counts as a

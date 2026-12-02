@@ -26,7 +26,7 @@ _start:
 4:  j    4b
 
 /* Emulates the riscv_cpu core's custom-0 instructions (opcode 0x0B, funct7 0;
- * funct3 0-3 = TCOR, TCORL, PACK6, UTF8SEQ, as in its alu.sv), which QEMU
+ * funct3 0-2 = TCOR, TCORL, UTF8SEQ, as in its alu.sv), which QEMU
  * rejects as illegal.  tools/cycles.py skips every instruction between
  * __insn_emu_start and __insn_emu_end, so an emulated instruction costs one
  * cycle, as on the core.  Any other trap ends the run as a failure (code 0x7F).
@@ -94,9 +94,7 @@ insn_trap:
     li   t3, 1
     beq  t2, t3, 1f         # 1: TCORL (t2 = 1)
     li   t3, 2
-    beq  t2, t3, 2f         # 2: PACK6
-    li   t3, 3
-    beq  t2, t3, 3f         # 3: UTF8SEQ
+    beq  t2, t3, 3f         # 2: UTF8SEQ
     j    insn_fail
 
 1:  # TCOR: bit i = lane i of rs1 is in the range rs2[7:0] (lo) .. rs2[15:8] (hi),
@@ -138,27 +136,6 @@ insn_trap:
     addi t3, t3, 8
     bnez a2, 5b
     mv   a2, a0
-    j    insn_done
-
-2:  # PACK6: the 6-bit groups in lanes 0-3 of rs1 (bits [5:0], lane 0 first)
-    # as a 24-bit string, its 3 bytes in lanes 0-2 (memory order)
-    li   a3, 0
-    li   t3, 0
-    li   t4, 4
-5:  andi t5, a0, 0x3F
-    slli a3, a3, 6
-    or   a3, a3, t5         # a3 = g0 g1 g2 g3, big-endian
-    srli a0, a0, 8
-    addi t3, t3, 1
-    bne  t3, t4, 5b
-    srli a2, a3, 16         # lane 0 = bits 23:16
-    srli t5, a3, 8
-    andi t5, t5, 0xFF
-    slli t5, t5, 8
-    or   a2, a2, t5
-    andi t5, a3, 0xFF
-    slli t5, t5, 16
-    or   a2, a2, t5
     j    insn_done
 
 3:  # UTF8SEQ: a0 = cur, a1 = prev; bit i = byte i of cur breaks a UTF-8

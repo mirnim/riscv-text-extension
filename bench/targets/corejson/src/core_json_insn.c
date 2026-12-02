@@ -116,7 +116,7 @@ static inline uint32_t utf8seq(uint32_t cur,
 {
     uint32_t r;
 
-    __asm__ (".insn r 0x0B, 3, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
+    __asm__ (".insn r 0x0B, 2, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
     return r;
 }
 
