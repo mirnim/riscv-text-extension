@@ -118,9 +118,6 @@ module alu import constants::*; (
         ALU_DIV, ALU_DIVU, ALU_REM, ALU_REMU: result = div_result;
         // //Custom
         ALU_TCOR: result = {28'b0, tcor_result};
-        ALU_TCORL: for (int i = 0; i < 4; i++) begin
-            result[i*8 +: 8] = {8{tcor_result[i]}};
-        end
         ALU_UTF8_SEQ: result = {28'b0, utf8_result};
         default: ;
         endcase

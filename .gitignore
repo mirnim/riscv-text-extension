@@ -10,3 +10,5 @@
 *.png
 program_hex.mi
 program_hex.txt
+/synth/build/
+/synth/lib/

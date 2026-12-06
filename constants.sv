@@ -109,7 +109,6 @@ package constants;
         ALU_REMU,
         // CUSTOM INSTRUCTIONS
         ALU_TCOR,
-        ALU_TCORL,
         ALU_UTF8_SEQ
     } alu_op_enum;
 
@@ -118,23 +117,21 @@ package constants;
               ENABLE_ZBA = 1,
               ENABLE_ZBB = 1,
               ENABLE_ZBS = 1,
-              ENABLE_CTZ = 1,
               ENABLE_CUSTOM = 1;
 
     function automatic logic alu_op_enabled(input alu_op_enum op);
-        logic is_mul, is_div, is_zba, is_zbb, is_ctz, is_zbs, is_custom;
+        logic is_mul, is_div, is_zba, is_zbb, is_zbs, is_custom;
         is_mul = (op == ALU_MUL) || (op == ALU_MULH) || (op == ALU_MULHSU) || (op == ALU_MULHU);
         is_div = (op == ALU_DIV) || (op == ALU_DIVU) || (op == ALU_REM) || (op == ALU_REMU);
         is_zba = (op == ALU_SH1ADD) || (op == ALU_SH2ADD) || (op == ALU_SH3ADD);
-        is_zbb = (op == ALU_ANDN) || (op == ALU_ORN) || (op == ALU_XNOR) || (op == ALU_CLZ) || (op == ALU_CPOP)
+        is_zbb = (op == ALU_ANDN) || (op == ALU_ORN) || (op == ALU_XNOR) || (op == ALU_CLZ) || (op == ALU_CTZ) || (op == ALU_CPOP)
               || (op == ALU_MAX) || (op == ALU_MAXU) || (op == ALU_MIN) || (op == ALU_MINU)
               || (op == ALU_SEXT_B) || (op == ALU_SEXT_H) || (op == ALU_ZEXT_H)
               || (op == ALU_ROL) || (op == ALU_ROR) || (op == ALU_ORC_B) || (op == ALU_REV8);
-        is_ctz = (op == ALU_CTZ);
         is_zbs = (op == ALU_BCLR) || (op == ALU_BEXT) || (op == ALU_BINV) || (op == ALU_BSET);
-        is_custom = (op == ALU_TCOR) || (op == ALU_TCORL) || (op == ALU_UTF8_SEQ);
+        is_custom = (op == ALU_TCOR) || (op == ALU_UTF8_SEQ);
         alu_op_enabled = !((is_mul && !ENABLE_MUL) || (is_div && !ENABLE_DIV) || (is_zba && !ENABLE_ZBA)
-                        || (is_zbb && !ENABLE_ZBB) || (is_ctz && !ENABLE_ZBB && !ENABLE_CTZ)
+                        || (is_zbb && !ENABLE_ZBB)
                         || (is_zbs && !ENABLE_ZBS) || (is_custom && !ENABLE_CUSTOM));
     endfunction
 
