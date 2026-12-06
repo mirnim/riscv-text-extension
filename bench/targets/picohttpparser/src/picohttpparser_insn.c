@@ -69,9 +69,6 @@
  * (custom-0 opcode 0x0B, funct7 0).  Lanes are little-endian (RISC-V): lane 0
  * is the lowest address.  A mask is TCOR's result: bit i is set where lane i
  * matches, so it is exact and its lowest set bit is the first hit.
- * Zbb ctz finds the first hit (standard encoding, via
- * inline asm since -march stays rv32im); build with -DINSN_NO_ZBB for a core
- * without it.
  * Otherwise the same code as picohttpparser_simd.c.
  *
  * Words are loaded from 4-byte-aligned addresses only, and no load touches a
@@ -105,17 +102,11 @@ static inline uint32_t swar_load(const char *p)
     return w;
 }
 
-/* Index of the lowest set bit of a TCOR mask; m must be non-zero.  Zbb ctz,
- * or without it two bits per m in one constant. */
+/* Index of the lowest set bit of a TCOR mask; m must be non-zero.  Two bits
+ * per m in one constant. */
 static inline unsigned swar_first_byte(uint32_t m)
 {
-#ifndef INSN_NO_ZBB
-    unsigned r;
-    __asm__(".option push\n.option arch, +zbb\nctz %0, %1\n.option pop" : "=r"(r) : "r"(m));
-    return r;
-#else
     return (0x12131210u >> (m << 1)) & 3;
-#endif
 }
 
 /* Not printable ASCII (< 0x20, DEL or >= 0x80), like !IS_PRINTABLE_ASCII():

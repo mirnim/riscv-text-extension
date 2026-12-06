@@ -23,7 +23,7 @@ the bench directory's WSL path). Needs pyserial (pip install pyserial) for the s
 import argparse, csv, math, os, re, struct, subprocess, sys, time
 
 BENCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TARGETS = ["corejson", "custom_json", "picohttpparser"]
+TARGETS = ["corejson", "picohttpparser"]
 
 
 def frame(image):

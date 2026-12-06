@@ -69,9 +69,7 @@ typedef union
  * are little-endian (RISC-V): lane 0 is the lowest address.  A mask is TCOR's
  * result: bit i is set where lane i matches.  It is exact (no carries between
  * lanes), and its lowest set bit is the first hit, which is all firstByte()
- * looks at.  Zbb ctz finds it (standard encoding, via
- * inline asm since -march stays rv32im); build with -DINSN_NO_ZBB for a core
- * without it.  Otherwise the same code as core_json_simd.c.
+ * looks at.  Otherwise the same code as core_json_simd.c.
  *
  * Words are loaded from 4-byte-aligned addresses only, and no load touches a
  * byte outside buf[0..max): where an aligned word would straddle either end
@@ -94,16 +92,6 @@ static inline uint32_t tcor(uint32_t x,
     uint32_t r;
 
     __asm__ (".insn r 0x0B, 0, 0, %0, %1, %2" : "=r" (r) : "r" (x), "r" (pat));
-    return r;
-}
-
-/* TCORL: 0xFF in each lane of x that matches pat, 0 in the others. */
-static inline uint32_t tcorl(uint32_t x,
-                             uint32_t pat)
-{
-    uint32_t r;
-
-    __asm__ (".insn r 0x0B, 1, 0, %0, %1, %2" : "=r" (r) : "r" (x), "r" (pat));
     return r;
 }
 
@@ -214,17 +202,10 @@ static inline uint32_t loadWordAt(const char *buf,
 }
 
 /* Index of the lowest set bit of a TCOR mask (the first flagged lane); m
- * must be non-zero.  Zbb ctz, or without it two bits per m in one constant. */
+ * must be non-zero.  Two bits per m in one constant. */
 static inline size_t firstByte(uint32_t m)
 {
-#ifndef INSN_NO_ZBB
-    uint32_t r;
-
-    __asm__ (".option push\n.option arch, +zbb\nctz %0, %1\n.option pop" : "=r" (r) : "r" (m));
-    return (size_t)r;
-#else
     return (size_t)((0x12131210U >> (m << 1)) & 3U);
-#endif
 }
 
 /* Lanes that are not JSON whitespace (' ', '\t', '\n', '\r'). */
@@ -364,13 +345,15 @@ static bool hexWordToInt(uint32_t x,
 
     /* '0'-'9', or 'a'-'f' after setting bit 5 (which only 'A'-'F' and
      * 'a'-'f' reach): exact for every byte value. */
-    uint32_t letter = tcorl(x | W_SPLAT(0x20U), TCOR_PAT('a', 'f', 'a', 'a'));
+    uint32_t digit = tcor(x, TCOR_PAT('0', '9', '0', '0'));
+    uint32_t alpha = tcor(x | W_SPLAT(0x20U), TCOR_PAT('a', 'f', 'a', 'a'));
 
-    if ((tcorl(x, TCOR_PAT('0', '9', '0', '0')) | letter) == 0xFFFFFFFFU)
+    if ((digit | alpha) == 0xFU)
     {
-        /* The low nibble is the value for '0'-'9', value - 9 for letters;
-         * 1-6 + 9 does not carry out of the nibble. */
-        uint32_t n = (x + (letter & W_SPLAT(9U))) & 0x0F0F0F0FU;
+        /* Low nibble is the value for '0'-'9', value - 9 for letters, the
+         * only hex digits with bit 6 set. */
+        uint32_t letter = (x >> 6) & W_ONES;
+        uint32_t n = (x & 0x0F0F0F0FU) + (letter << 3) + letter;
         /* Pairs: lane 0 = (n0 << 4) | n1, lane 2 = (n2 << 4) | n3. */
         uint32_t pairs = ((n << 4) | (n >> 8)) & 0x00FF00FFU;
 

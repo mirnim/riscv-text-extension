@@ -1,5 +1,5 @@
-/* Self-test of the riscv_cpu core's custom instructions (TCOR, TCORL, UTF8SEQ) and Zbb
- * ctz on real hardware: each result is compared with a C model of alu.sv on random and edge-case
+/* Self-test of the riscv_cpu core's custom instructions (TCOR, UTF8SEQ) on real
+ * hardware: each result is compared with a C model of alu.sv on random and edge-case
  * operands, alone and when the next instruction (or the one after) uses it, which goes through
  * the core's forwarding paths. Mismatches are printed over the UART as
  *     MISMATCH <op> x=<hex> y=<hex> hw=<hex> model=<hex>
@@ -30,13 +30,7 @@ static void put_uint(uint32_t v) {
     static inline uint32_t hw_##name(uint32_t x, uint32_t y) { \
         uint32_t r; __asm__ volatile(".insn r 0x0B, " #f3 ", 0, %0, %1, %2" : "=r"(r) : "r"(x), "r"(y)); return r; }
 OP(tcor, 0)
-OP(tcorl, 1)
 OP(utf8seq, 2)
-static inline uint32_t hw_ctz(uint32_t x, uint32_t y) {
-    uint32_t r; (void)y;
-    __asm__ volatile(".option push\n.option arch, +zbb\nctz %0, %1\n.option pop" : "=r"(r) : "r"(x));
-    return r;
-}
 /* result used by the very next instruction (EX->EX forwarding), then one later (MEM->EX) */
 #define FWD(name, f3) \
     static inline uint32_t fwd_##name(uint32_t x, uint32_t y) { \
@@ -48,7 +42,6 @@ static inline uint32_t hw_ctz(uint32_t x, uint32_t y) {
                          : "=&r"(r), "=&r"(a), "=&r"(b) : "r"(x), "r"(y)); \
         return a; }
 FWD(tcor, 0)
-FWD(tcorl, 1)
 FWD(utf8seq, 2)
 
 /* ---- C models of alu.sv ---- */
@@ -59,11 +52,6 @@ static uint32_t m_tcor(uint32_t x, uint32_t p) {
         int in = lo > hi ? (c >= lo || c <= hi) : (c >= lo && c <= hi);
         if (in || c == c0 || c == c1) r |= 1u << i;
     }
-    return r;
-}
-static uint32_t m_tcorl(uint32_t x, uint32_t p) {
-    uint32_t m = m_tcor(x, p), r = 0;
-    for (int i = 0; i < 4; i++) if (m & (1u << i)) r |= 255u << (8 * i);
     return r;
 }
 static uint32_t m_utf8seq(uint32_t cur, uint32_t prev) {
@@ -78,13 +66,6 @@ static uint32_t m_utf8seq(uint32_t cur, uint32_t prev) {
             r |= 1u << (k - 3);
     }
     return r;
-}
-static uint32_t m_ctz(uint32_t x, uint32_t y) {
-    (void)y;
-    if (!x) return 32;
-    uint32_t n = 0;
-    while (!(x & 1)) { x >>= 1; n++; }
-    return n;
 }
 static uint32_t m_fwd(uint32_t r, uint32_t x, uint32_t y) { return (r ^ x) ^ (r + y); }
 
@@ -135,11 +116,8 @@ static void report(const char *op, unsigned *count, uint32_t x, uint32_t y, uint
 
 int main(void) {
     CHECK(tcor, operand());
-    CHECK(tcorl, operand());
     CHECK(utf8seq, operand());
-    CHECK(ctz, (operand() & operand()) << (rnd() & 15));
     CHECKF(tcor);
-    CHECKF(tcorl);
     CHECKF(utf8seq);
     put_string("RESULT selftest insn all pass=");
     put_char(total_bad ? '0' : '1');

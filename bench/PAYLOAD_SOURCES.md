@@ -8,7 +8,7 @@ in by hand. Files are named `payload_<source>_<name>`. Retrieved 2026-11-25 (UTC
 The previous payload set (the target libraries' own tests and other parsers' test suites)
 is in `old_payloads/parser_tests/`, with its own `PAYLOAD_SOURCES.md`.
 
-## JSON (corejson, custom_json: the same files)
+## JSON (corejson)
 
 | File | Bytes | Tokens | Source | Changes |
 |---|---|---|---|---|
@@ -23,7 +23,6 @@ is in `old_payloads/parser_tests/`, with its own `PAYLOAD_SOURCES.md`.
 | `payload_kma_midfcst.json` | 801 | 26 | Korea Meteorological Administration API Hub, mid-term forecast service `MidFcstInfoService/getMidFcst` (`stnId=108`, nationwide; `tmFc=202611250600`, the 06:00 KST forecast of 2026-11-25; `dataType=JSON`): https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService/getMidFcst . The `wfSv` field is the Korean forecast text; 480 of the 801 bytes are non-ASCII UTF-8. Fetching it needs your own API Hub key (`authKey`), which is not part of the response. | None (response body as received; SHA-256 `7c1e5eff...9fc69057`). |
 
 Token counts are objects + arrays + keys + values, as jsmn-style parsers count them.
-custom_json's token array holds 512.
 
 ## HTTP requests (picohttpparser)
 

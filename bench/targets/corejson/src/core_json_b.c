@@ -521,8 +521,9 @@ static bool hexWordToInt(uint32_t x,
 
         if (((digit | alpha) & W_HIGHS) == W_HIGHS)
         {
-            /* Low nibble is the value for '0'-'9', value - 9 for letters. */
-            uint32_t letter = (alpha & W_HIGHS) >> 7;
+            /* Low nibble is the value for '0'-'9', value - 9 for letters, the
+             * only hex digits with bit 6 set. */
+            uint32_t letter = (x >> 6) & W_ONES;
             uint32_t n = (x & 0x0F0F0F0FU) + (letter << 3) + letter;
             /* rev8, then pairs: lane 0 = (n2 << 4) | n3, lane 2 = (n0 << 4) | n1. */
             uint32_t r = __builtin_bswap32(n);
