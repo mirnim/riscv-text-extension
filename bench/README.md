@@ -41,7 +41,7 @@ with an INA226 while the program's timed loop runs.
 ```bash
 python3 tools/fpga_load.py --port COM6 run corejson insn payload_wot_ventilator.json --seconds 2
 python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv     # every target/variant/payload
-python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --variants base simd insn   # only what the bitstream runs
+python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --variants insn-tcor   # only what the bitstream runs (set_isa.py tcor)
 ```
 
 Each run builds with `RUNNER=core`, sends the image, and prints the result, e.g.
@@ -60,15 +60,23 @@ I/O registers (both cores; stores there don't reach the RAM):
 | 0x1000_0008 | read | cycle counter (32 bits, free-running) |
 | 0x1000_000C | write | measure pin (bit 0) |
 
-Hardware configurations: `constants.sv` (both cores) has one switch per instruction group,
-`ENABLE_MUL`, `ENABLE_DIV`, `ENABLE_ZBA`, `ENABLE_ZBB`, `ENABLE_ZBS` and `ENABLE_CUSTOM`
-(the FPGA copy uses its `//C`, `//Zba`, `//Zbb` and `//Zbs` lines instead). A disabled
-instruction decodes as a no-op and its hardware is left out of synthesis. To compare energy
-including the hardware's cost, build one bitstream per configuration and run each variant only
-on its own: `base`/`simd` on RV32IM, `b` on RV32IM + Zba/Zbb/Zbs, `insn` on RV32IM + custom.
-On other configurations a variant may hang, fail, or even pass through its fallback code
-(a custom instruction that does nothing fails the code's check and the byte-at-a-time path
-runs), so `pass=1` alone doesn't show the instructions were used.
+Hardware configurations: the simulation core's `constants.sv` has one switch per instruction
+group, `ENABLE_MUL`, `ENABLE_DIV`, `ENABLE_ZBA`, `ENABLE_ZBB`, `ENABLE_ZBS` and `ENABLE_CUSTOM`.
+The FPGA copy is switched with its `set_isa.py` (`im`, `b`, `custom`, `tcor`, `utf8`), which
+leaves the disabled instructions' hardware out of synthesis. To compare energy including the
+hardware's cost, build one bitstream per configuration and run each variant only on its own:
+
+| Bitstream (`set_isa.py`) | Variants |
+|---|---|
+| `im` | `base`, `simd` |
+| `b` | `b` |
+| `custom` | `insn` |
+| `tcor` | `insn-tcor` |
+| `utf8` | `insn-utf8` |
+
+On other configurations a variant may hang, fail, or even pass with wrong control flow (on
+the FPGA's `tcor` and `utf8` bitstreams the missing custom instruction writes rs1 + rs2), so
+`pass=1` alone doesn't show the instructions were used.
 
 The FPGA's loader (`program_loader.sv`) takes a frame `"RVLD"`, word count (u32 LE), the words,
 and their sum mod 2^32 (u32 LE). It holds the core in reset, writes each word into both the
@@ -96,8 +104,11 @@ third_party/       rv32-newlib.tgz (C library for toolchains that ship without o
 build/             output, not committed
 ```
 
-Variants default to `base` (rv32im), `b` (rv32im_zba_zbb_zbs), `simd` (rv32im) and
-`insn` (rv32im plus the riscv_cpu core's custom instructions, below).
+Variants default to `base` (rv32im), `b` (rv32im_zba_zbb_zbs), `simd` (rv32im),
+`insn` (rv32im plus the riscv_cpu core's custom instructions, below), and `insn-tcor` /
+`insn-utf8` (`insn` for a core with only one of them). A variant can build another one's
+source with extra flags: `SRCV_<name>` and `DEFS_<name>` in `build.sh` or `bench.conf`, with
+`-` in the name as `_`.
 Keep `*_base.c` as the unmodified upstream source and edit the others.
 The riscv_cpu core implements RV32IM (division in a multi-cycle divider), Zba, Zbb, Zbs and its
 custom-0 instructions, so every variant runs on it.
@@ -154,6 +165,20 @@ core's custom-0 instructions (opcode 0x0B, funct7 0, emitted with `.insn r`):
   (one TCOR for the next control char, `"` or `\`, plus UTF8SEQ and the TCOR above) up to
   that char, instead of one multi-byte sequence per call. `b` and `simd` have no
   equivalent instruction and keep upstream's per-sequence check.
+
+`insn-tcor` and `insn-utf8` build `*_insn.c` with `-DINSN_UTF8=0` or `-DINSN_TCOR=0`, for a
+core with only TCOR or only UTF8SEQ. What replaces the missing instruction is the best plain
+RV32IM code, not an emulation of it:
+
+- no TCOR: `*_simd.c`'s masks (0x80 per lane, first-exact) and `firstByte()`. coreJSON's
+  `skipUTF8Run()` keeps UTF8SEQ, with its stop and never-valid byte masks in the same form
+  and UTF8SEQ's result spread to bit 7 of each lane (one `mul`). picohttpparser uses no
+  UTF8SEQ, so its `insn-utf8` is the `simd` source (`bench.conf`).
+- no UTF8SEQ: `*_simd.c`'s check of one multi-byte char at a time (`skipUTF8()`) in place
+  of `skipUTF8Run()`. For picohttpparser, `insn-tcor` is the same code as `insn`.
+
+Built with both switches off, coreJSON's `insn` runs in exactly as many cycles as `simd` on
+every payload.
 
 QEMU does not know these instructions. `common/crt0.S` installs a trap handler that
 emulates them, and `tools/cycles.py` leaves the handler out, so each one counts as a

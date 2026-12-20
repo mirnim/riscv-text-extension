@@ -30,11 +30,18 @@ case $RUNNER in
 esac
 
 # Defaults; bench.conf may override any of them.
-VARIANTS="base b simd insn"
+VARIANTS="base b simd insn insn-tcor insn-utf8"
 ARCH_base=rv32im
 ARCH_b=rv32im_zba_zbb_zbs    # or rv32im_zbb for a narrower B baseline
 ARCH_simd=rv32im
 ARCH_insn=rv32im             # the riscv_cpu core's ISA: RV32IM + its custom-0 instructions
+# A variant can build another variant's source (SRCV_x) with extra flags (DEFS_x); x is the
+# variant's name with - as _. insn-tcor / insn-utf8: the insn source for a core with only TCOR
+# / only UTF8SEQ (riscv_cpu's set_isa.py tcor / utf8), which uses plain RV32IM code instead.
+SRCV_insn_tcor=insn
+DEFS_insn_tcor=-DINSN_UTF8=0
+SRCV_insn_utf8=insn
+DEFS_insn_utf8=-DINSN_TCOR=0
 SRC=                         # sources relative to $T, single-quoted so $V expands per variant
 PAYLOAD=payload.txt
 KEEP_NEWLINE=0               # 1: keep the payload's trailing newline
@@ -76,11 +83,12 @@ KEEP=; [ "$KEEP_NEWLINE" = 1 ] && KEEP=--keep-newline
 python3 tools/gen_payload.py $KEEP "$T/$PAYLOAD" "$OUT/payload.h"
 
 for V in $VARIANTS; do
-  arch=ARCH_$V
+  key=${V//-/_}
+  arch=ARCH_$key srcv=SRCV_$key defs=DEFS_$key
   A=${!arch:-rv32im}
   srcs=
-  for s in $(eval echo "$SRC"); do srcs="$srcs $T/$s"; done
-  $CC -march=$A $COMMON $CFLAGS -I"$OUT" -Icommon -I"$T/include" "-DBENCH_NAME=\"$TARGET $V $PAYLOAD\"" \
+  for s in $(V=${!srcv:-$V}; eval echo "$SRC"); do srcs="$srcs $T/$s"; done
+  $CC -march=$A $COMMON $CFLAGS ${!defs} -I"$OUT" -Icommon -I"$T/include" "-DBENCH_NAME=\"$TARGET $V $PAYLOAD\"" \
       common/harness.c "$T/adapter.c" $srcs $CRT0 common/syscalls.c $LINK -o "$OUT/$V.elf"
   if [ "$RUNNER" = core ]; then
     # program_hex.txt format (as ../program_compile.sh): one little-endian 32-bit word per line

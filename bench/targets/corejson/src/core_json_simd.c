@@ -81,17 +81,13 @@ typedef union
 #define W_HIGHS (0x80808080U)
 #define W_SPLAT(c) (W_ONES * (uint32_t)(uint8_t)(c))
 
-/* Strings and digit runs are checked bytewise for up to this many chars
- * before switching to words.  0 (words straight away) measured fastest on
- * both payload.json and payload_iot.json. */
-#ifndef STRING_SCALAR_RUN
-#define STRING_SCALAR_RUN 0U
-#endif
 /* After a char that needs handling inside a string (escape, non-ASCII),
  * stay bytewise until this many plain chars in a row; 2-8 measured the same. */
 #ifndef STRING_PLAIN_RUN
 #define STRING_PLAIN_RUN 4U
 #endif
+/* Digit runs are checked bytewise for up to this many chars before
+ * switching to words. */
 #ifndef DIGIT_SCALAR_RUN
 #define DIGIT_SCALAR_RUN 0U
 #endif
@@ -235,13 +231,13 @@ static inline uint32_t notDigitMask(uint32_t x)
     {                                                                          \
         const char *p = &buf[i];                                               \
         const char *end = &buf[max];                                           \
-        uint32_t sh = 8U * wordOffset(p);                                      \
-        const char *a = &p[-(ptrdiff_t)(sh >> 3)];                             \
-        size_t n = 4U - (sh >> 3); /* bytes from p to the next word */         \
+        uint32_t off = wordOffset(p);                                          \
+        const char *a = &p[-(ptrdiff_t)off];                                   \
+        size_t n = 4U - off; /* bytes from p to the next word */               \
         uint32_t x = wordInside_(a, buf, end) ?                                \
-                     (loadWord(a) >> sh) :                                     \
+                     (loadWord(a) >> (8U * off)) :                             \
                      loadBytes(p, (n < (max - i)) ? n : (max - i));            \
-        uint32_t m = MASK(x) & (0xFFFFFFFFU >> sh);                            \
+        uint32_t m = MASK(x) & (0xFFFFFFFFU >> (8U * off));                    \
                                                                                \
         if (m == 0U)                                                           \
         {                                                                      \
@@ -818,17 +814,9 @@ __attribute__((always_inline)) static inline bool skipString(const char *buf,
 
     if ((i < max) && (buf[i] == '"'))
     {
-        size_t limit = 0U;
-
         i++;
-        limit = scalarLimit_(i, max, STRING_SCALAR_RUN);
 
-        while ((i < limit) && !isStringStop_(buf[i]))
-        {
-            i++;
-        }
-
-        if ((i == limit) && (i < max))
+        if (i < max)
         {
             i = findStringStop(buf, i, max);
         }

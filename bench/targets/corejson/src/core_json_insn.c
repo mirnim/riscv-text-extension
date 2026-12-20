@@ -48,10 +48,26 @@ typedef union
 #endif
 #define iscntrl_(x) (isascii_(x) && ((x) < ' '))
 #define isdigit_(x) (((x) >= '0') && ((x) <= '9'))
-/* NB. This is whitespace as defined by the JSON standard (ECMA-404). */
+/* Which custom instructions the core has; see the word-at-a-time helpers
+ * below. */
+#ifndef INSN_TCOR
+#define INSN_TCOR 1
+#endif
+#ifndef INSN_UTF8
+#define INSN_UTF8 1
+#endif
+
+/* NB. This is whitespace as defined by the JSON standard (ECMA-404).
+ * With TCOR: one TCOR on the char in lane 0; the zero lanes above it never
+ * match. */
+#if INSN_TCOR
+#define isspace_(x) \
+    (tcor((uint32_t)(uint8_t)(x), TCOR_PAT('\t', '\n', ' ', '\r')) != 0U)
+#else
 #define isspace_(x)                   \
     (((x) == ' ') || ((x) == '\t') || \
      ((x) == '\n') || ((x) == '\r'))
+#endif
 
 #define isOpenBracket_(x) (((x) == '{') || ((x) == '['))
 #define isCloseBracket_(x) (((x) == '}') || ((x) == ']'))
@@ -71,6 +87,15 @@ typedef union
  * lanes), and its lowest set bit is the first hit, which is all firstByte()
  * looks at.  Otherwise the same code as core_json_simd.c.
  *
+ * INSN_TCOR and INSN_UTF8 say which of the two instructions the core has
+ * (build.sh's insn-tcor and insn-utf8 variants turn one off).  Without one,
+ * the code is the best plain RV32IM code for that part:
+ *   - no TCOR: core_json_simd.c's masks, with 0x80 set in each flagged lane.
+ *     They are "first-exact": they may also flag lanes ABOVE the first real
+ *     hit (a borrow or carry out of a hit lane leaks into the next one), but
+ *     never a lane below it.
+ *   - no UTF8SEQ: core_json_simd.c's check of one multi-byte char at a time.
+ *
  * Words are loaded from 4-byte-aligned addresses only, and no load touches a
  * byte outside buf[0..max): where an aligned word would straddle either end
  * of the buffer, only its in-buffer bytes are read, one by one (loadBytes()).
@@ -79,12 +104,25 @@ typedef union
 #define W_HIGHS (0x80808080U)
 #define W_SPLAT(c) (W_ONES * (uint32_t)(uint8_t)(c))
 
+/* Masks of lanes, 0 <= off <= 3: all lanes, lanes at or after lane off, and
+ * lanes below lane 4 - off. */
+#if INSN_TCOR
+#define LANES_ALL (0xFU)
+#define lanesFrom_(off) ((0xFU << (off)) & 0xFU)
+#define lanesBelow_(off) (0xFU >> (off))
+#else
+#define LANES_ALL (0xFFFFFFFFU)
+#define lanesFrom_(off) (0xFFFFFFFFU << (8U * (off)))
+#define lanesBelow_(off) (0xFFFFFFFFU >> (8U * (off)))
+#endif
+
 /* TCOR's second operand: lanes in [lo, hi] (wrapping past 0xFF when lo > hi),
  * or equal to c0 or c1, match. */
 #define TCOR_PAT(lo, hi, c0, c1)                                        \
     ((uint32_t)(uint8_t)(lo) | ((uint32_t)(uint8_t)(hi) << 8) |        \
      ((uint32_t)(uint8_t)(c0) << 16) | ((uint32_t)(uint8_t)(c1) << 24))
 
+#if INSN_TCOR
 /* TCOR: bit i set if lane i of x matches pat (TCOR_PAT). */
 static inline uint32_t tcor(uint32_t x,
                             uint32_t pat)
@@ -94,7 +132,9 @@ static inline uint32_t tcor(uint32_t x,
     __asm__ (".insn r 0x0B, 0, 0, %0, %1, %2" : "=r" (r) : "r" (x), "r" (pat));
     return r;
 }
+#endif
 
+#if INSN_UTF8
 /* UTF8SEQ: bit i set if lane i of cur breaks a UTF-8 multi-byte sequence,
  * given the 3 bytes before it (the top 3 lanes of prev, the previous word):
  * a continuation byte where none is expected or the reverse, or the byte
@@ -107,18 +147,15 @@ static inline uint32_t utf8seq(uint32_t cur,
     __asm__ (".insn r 0x0B, 2, 0, %0, %1, %2" : "=r" (r) : "r" (cur), "r" (prev));
     return r;
 }
-
-/* Strings and digit runs are checked bytewise for up to this many chars
- * before switching to words.  0 (words straight away) measured fastest on
- * both payload.json and payload_iot.json. */
-#ifndef STRING_SCALAR_RUN
-#define STRING_SCALAR_RUN 0U
 #endif
+
 /* After a char that needs handling inside a string (escape, non-ASCII),
  * stay bytewise until this many plain chars in a row; 2-8 measured the same. */
 #ifndef STRING_PLAIN_RUN
 #define STRING_PLAIN_RUN 4U
 #endif
+/* Digit runs are checked bytewise for up to this many chars before
+ * switching to words. */
 #ifndef DIGIT_SCALAR_RUN
 #define DIGIT_SCALAR_RUN 0U
 #endif
@@ -201,6 +238,7 @@ static inline uint32_t loadWordAt(const char *buf,
     return w;
 }
 
+#if INSN_TCOR
 /* Index of the lowest set bit of a TCOR mask (the first flagged lane); m
  * must be non-zero.  Two bits per m in one constant. */
 static inline size_t firstByte(uint32_t m)
@@ -226,6 +264,47 @@ static inline uint32_t notDigitMask(uint32_t x)
 {
     return tcor(x, TCOR_PAT('0', '9', '0', '0')) ^ 0xFU;
 }
+#else
+/* Index of the lowest non-zero lane (for a mask: the lowest flagged lane);
+ * m must be non-zero.  rv32im has no ctz, so pick the half, then the lane,
+ * without branches. */
+static inline size_t firstByte(uint32_t m)
+{
+    uint32_t half = (uint32_t)((m << 16) == 0U) << 4; /* 16 if lanes 0-1 are zero */
+    uint32_t n = m >> half;
+
+    return (size_t)((half >> 3) + (uint32_t)((n & 0xFFU) == 0U));
+}
+
+/* First-exact: lanes that are not JSON whitespace (' ', '\t', '\n', '\r').
+ * Every carry or borrow below starts in a non-whitespace lane:
+ * > 0x20 or >= 0x80, < 0x09, 0x0B-0x0C and 0x0E-0x1F. */
+static inline uint32_t notSpaceMask(uint32_t x)
+{
+    uint32_t above = (x + W_SPLAT(0x7FU - 0x20U)) | x;
+    uint32_t below = x - W_SPLAT('\t');
+    uint32_t vtff = (x + W_SPLAT(0x80U - 0x0BU)) & ~(x + W_SPLAT(0x80U - 0x0DU));
+    uint32_t ctl = (x + W_SPLAT(0x80U - 0x0EU)) & ~(x + W_SPLAT(0x80U - 0x20U));
+
+    return (above | below | vtff | ctl) & W_HIGHS;
+}
+
+/* First-exact: '"', '\\', a control char (< 0x20) or a non-ASCII byte.
+ * x - 0x20 also sets bit 7 for some lanes >= 0x80, which are hits anyway. */
+static inline uint32_t stringStopMask(uint32_t x)
+{
+    uint32_t q = x ^ W_SPLAT('"');
+    uint32_t b = x ^ W_SPLAT('\\');
+
+    return ((q - W_ONES) | (b - W_ONES) | (x - W_SPLAT(0x20U)) | x) & W_HIGHS;
+}
+
+/* First-exact: lanes that are not ASCII digits. */
+static inline uint32_t notDigitMask(uint32_t x)
+{
+    return ((x - W_SPLAT('0')) | (x + W_SPLAT(0x7FU - '9')) | x) & W_HIGHS;
+}
+#endif
 
 /*
  * Index of the first lane flagged by MASK in buf[i..max), or max; requires
@@ -248,13 +327,13 @@ static inline uint32_t notDigitMask(uint32_t x)
     {                                                                          \
         const char *p = &buf[i];                                               \
         const char *end = &buf[max];                                           \
-        uint32_t sh = 8U * wordOffset(p);                                      \
-        const char *a = &p[-(ptrdiff_t)(sh >> 3)];                             \
-        size_t n = 4U - (sh >> 3); /* bytes from p to the next word */         \
+        uint32_t off = wordOffset(p);                                          \
+        const char *a = &p[-(ptrdiff_t)off];                                   \
+        size_t n = 4U - off; /* bytes from p to the next word */               \
         uint32_t x = wordInside_(a, buf, end) ?                                \
-                     (loadWord(a) >> sh) :                                     \
+                     (loadWord(a) >> (8U * off)) :                             \
                      loadBytes(p, (n < (max - i)) ? n : (max - i));            \
-        uint32_t m = MASK(x) & (0xFU >> (sh >> 3));                            \
+        uint32_t m = MASK(x) & lanesBelow_(off);                               \
                                                                                \
         if (m == 0U)                                                           \
         {                                                                      \
@@ -338,6 +417,7 @@ __attribute__((always_inline)) static inline void skipSpace(const char *buf,
  *
  * @return true if all four lanes are hex digits; false otherwise.
  */
+#if INSN_TCOR
 static bool hexWordToInt(uint32_t x,
                          uint16_t *outValue)
 {
@@ -363,6 +443,37 @@ static bool hexWordToInt(uint32_t x,
 
     return ret;
 }
+#else
+static bool hexWordToInt(uint32_t x,
+                         uint16_t *outValue)
+{
+    bool ret = false;
+
+    /* With no lane >= 0x80, adding a constant <= 0x80 cannot carry out of a
+     * lane, so the range tests below are exact. */
+    if ((x & W_HIGHS) == 0U)
+    {
+        uint32_t lower = x | W_SPLAT(0x20U); /* 'A'-'F' -> 'a'-'f' */
+        uint32_t digit = (x + W_SPLAT(0x80U - '0')) & ~(x + W_SPLAT(0x80U - ('9' + 1)));
+        uint32_t alpha = (lower + W_SPLAT(0x80U - 'a')) & ~(lower + W_SPLAT(0x80U - ('f' + 1)));
+
+        if (((digit | alpha) & W_HIGHS) == W_HIGHS)
+        {
+            /* Low nibble is the value for '0'-'9', value - 9 for letters, the
+             * only hex digits with bit 6 set. */
+            uint32_t letter = (x >> 6) & W_ONES;
+            uint32_t n = (x & 0x0F0F0F0FU) + (letter << 3) + letter;
+            /* Pairs: lane 0 = (n0 << 4) | n1, lane 2 = (n2 << 4) | n3. */
+            uint32_t pairs = ((n << 4) | (n >> 8)) & 0x00FF00FFU;
+
+            *outValue = (uint16_t)((pairs << 8) | (pairs >> 16));
+            ret = true;
+        }
+    }
+
+    return ret;
+}
+#endif
 
 /**
  * @brief Advance buffer index beyond a single \u Unicode
@@ -527,11 +638,41 @@ static bool skipEscape(const char *buf,
     return ret;
 }
 
+#if INSN_UTF8
+#if INSN_TCOR
 /* Stops a UTF-8 run: a control char, '"' or '\\' (bytes past the end of
  * the buffer read as 0, a control char). */
 #define UTF8_RUN_STOP_PAT TCOR_PAT(0x00U, 0x1FU, '"', '\\')
 /* Bytes that are never valid in UTF-8: C0, C1 and F5-FF. */
 #define UTF8_BAD_PAT TCOR_PAT(0xF5U, 0xFFU, 0xC0U, 0xC1U)
+#else
+/* First-exact: stops a UTF-8 run: a control char, '"' or '\\' (bytes past
+ * the end of the buffer read as 0, a control char).  Borrows only start in
+ * those lanes, and lanes >= 0x80 are cut off. */
+static inline uint32_t utf8RunStopMask(uint32_t x)
+{
+    uint32_t q = x ^ W_SPLAT('"');
+    uint32_t b = x ^ W_SPLAT('\\');
+
+    return ((q - W_ONES) | (b - W_ONES) | (x - W_SPLAT(0x20U))) & ~x & W_HIGHS;
+}
+
+/* First-exact: bytes that are never valid in UTF-8: C0, C1 and F5-FF.  The
+ * F5-FF test adds to 7 bits, so it cannot carry out of a lane. */
+static inline uint32_t utf8BadMask(uint32_t x)
+{
+    uint32_t c0 = (x ^ W_SPLAT(0xC0U)) & W_SPLAT(0xFEU); /* 0 for C0, C1 */
+    uint32_t f5 = ((x & ~W_HIGHS) + W_SPLAT(0x80U - 0x75U)) & x;
+
+    return (((c0 - W_ONES) & ~c0) | f5) & W_HIGHS;
+}
+
+/* A UTF8SEQ result as a mask: bit i to bit 7 of lane i. */
+static inline uint32_t utf8SeqLanes(uint32_t u)
+{
+    return (u * 0x10204080U) & W_HIGHS;
+}
+#endif
 
 /* The aligned word at a, reading only its bytes inside buf[0..max); the
  * others are 0. */
@@ -587,14 +728,21 @@ static bool skipUTF8Run(const char *buf,
     const char *p = &buf[*start];
     uint32_t off = wordOffset(p);
     const char *a = &p[-(ptrdiff_t)off];
-    uint32_t keep = (0xFU << off) & 0xFU; /* lanes at or after p */
+    uint32_t keep = lanesFrom_(off); /* lanes at or after p */
     uint32_t prev = loadWordIn(buf, &a[-4], max);
 
     for (;;)
     {
         uint32_t w = loadWordIn(buf, a, max);
+#if INSN_TCOR
         uint32_t stop = tcor(w, UTF8_RUN_STOP_PAT) & keep;
         uint32_t bad = (utf8seq(w, prev) | tcor(w, UTF8_BAD_PAT)) & keep;
+#else
+        /* Lanes before p as 0xFF: neither mask borrows out of them. */
+        uint32_t x = w | ~keep;
+        uint32_t stop = utf8RunStopMask(x);
+        uint32_t bad = (utf8SeqLanes(utf8seq(w, prev)) | utf8BadMask(x)) & keep;
+#endif
 
         if (stop != 0U)
         {
@@ -617,11 +765,150 @@ static bool skipUTF8Run(const char *buf,
 
         prev = w;
         a = &a[4];
-        keep = 0xFU;
+        keep = LANES_ALL;
     }
 
     return ret;
 }
+#else
+/**
+ * @brief Advance buffer index beyond a UTF-8 code point.
+ *
+ * @param[in] buf  The buffer to parse.
+ * @param[in,out] start  The index at which to begin.
+ * @param[in] max  The size of the buffer.
+ *
+ * @return true if a valid code point was present;
+ * false otherwise.
+ *
+ * 00-7F    Single-byte character
+ * 80-BF    Trailing byte
+ * C0-DF    Leading byte of two-byte character
+ * E0-EF    Leading byte of three-byte character
+ * F0-F7    Leading byte of four-byte character
+ * F8-FB    Illegal (formerly leading byte of five-byte character)
+ * FC-FD    Illegal (formerly leading byte of six-byte character)
+ * FE-FF    Illegal
+ *
+ * The octet values C0, C1, and F5 to FF are illegal, since C0 and C1
+ * would introduce a non-shortest sequence, and F5 or above would
+ * introduce a value greater than the last code point, 0x10FFFF.
+ */
+static bool skipUTF8MultiByte(const char *buf,
+                              size_t *start,
+                              size_t max)
+{
+    bool ret = false;
+    size_t i = 0U;
+    uint32_t w = 0U, lead = 0U, second = 0U;
+
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+
+    i = *start;
+    coreJSON_ASSERT(i < max);
+    coreJSON_ASSERT(!isascii_(buf[i]));
+
+    /* The whole sequence is checked from one word: lane 0 is the leading
+     * byte, lanes 1-3 the trailing bytes. */
+    w = loadWordAt(buf, i, max);
+    lead = w & 0xFFU;
+    second = (w >> 8) & 0xFFU;
+
+    if ((lead > 0xC1U) && (lead < 0xF5U))
+    {
+        size_t length = 0U;
+        uint32_t trail = 0U;              /* top two bits of each trailing byte */
+        uint32_t lo = 0x80U, hi = 0xBFU; /* range of the second byte */
+
+        if (lead < 0xE0U)
+        {
+            length = 2U;
+            trail = 0x0000C000U;
+        }
+        else if (lead < 0xF0U)
+        {
+            length = 3U;
+            trail = 0x00C0C000U;
+
+            if (lead == 0xE0U)
+            {
+                lo = 0xA0U; /* below U+0800: not the shortest form */
+            }
+            else if (lead == 0xEDU)
+            {
+                hi = 0x9FU; /* U+D800 to U+DFFF: surrogates */
+            }
+            else
+            {
+                /* MISRA 15.7 */
+            }
+        }
+        else
+        {
+            length = 4U;
+            trail = 0xC0C0C000U;
+
+            if (lead == 0xF0U)
+            {
+                lo = 0x90U; /* below U+10000: not the shortest form */
+            }
+            else if (lead == 0xF4U)
+            {
+                hi = 0x8FU; /* above U+10FFFF */
+            }
+            else
+            {
+                /* MISRA 15.7 */
+            }
+        }
+
+        /* Trailing bytes must match 10xxxxxx and lie inside the buffer. */
+        if (((w & trail) == (trail & W_HIGHS)) &&
+            ((second - lo) <= (hi - lo)) &&
+            (length <= (max - i)))
+        {
+            *start = i + length;
+            ret = true;
+        }
+    }
+
+    return ret;
+}
+
+/**
+ * @brief Advance buffer index beyond an ASCII or UTF-8 code point.
+ *
+ * @param[in] buf  The buffer to parse.
+ * @param[in,out] start  The index at which to begin.
+ * @param[in] max  The size of the buffer.
+ *
+ * @return true if a valid code point was present;
+ * false otherwise.
+ */
+static bool skipUTF8(const char *buf,
+                     size_t *start,
+                     size_t max)
+{
+    bool ret = false;
+
+    coreJSON_ASSERT((buf != NULL) && (start != NULL) && (max > 0U));
+
+    if (*start < max)
+    {
+        if (isascii_(buf[*start]))
+        {
+            *start += 1U;
+            ret = true;
+        }
+        else
+        {
+            ret = skipUTF8MultiByte(buf, start, max);
+        }
+    }
+
+    return ret;
+}
+#endif
 
 /* Scalar form of stringStopMask() for one char. */
 #define isStringStop_(c) \
@@ -689,9 +976,13 @@ __attribute__((noinline)) static bool skipStringRest(const char *buf,
                 status = -1;
                 break;
             }
+#if INSN_UTF8
             /* Non-ASCII: check the text from here to the next control
              * char, '"' or '\\' as UTF-8, a word at a time. */
             else if (skipUTF8Run(buf, &j, max) != true)
+#else
+            else if (skipUTF8(buf, &j, max) != true)
+#endif
             {
                 status = -1;
                 break;
@@ -751,17 +1042,9 @@ __attribute__((always_inline)) static inline bool skipString(const char *buf,
 
     if ((i < max) && (buf[i] == '"'))
     {
-        size_t limit = 0U;
-
         i++;
-        limit = scalarLimit_(i, max, STRING_SCALAR_RUN);
 
-        while ((i < limit) && !isStringStop_(buf[i]))
-        {
-            i++;
-        }
-
-        if ((i == limit) && (i < max))
+        if (i < max)
         {
             i = findStringStop(buf, i, max);
         }

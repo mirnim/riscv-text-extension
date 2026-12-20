@@ -13,7 +13,8 @@ Usage:
   python3 tools/fpga_load.py --port COM6 load build/core/corejson/insn.bin
   python3 tools/fpga_load.py --port COM6 run corejson insn payload_wot_ventilator.json --seconds 2
   python3 tools/fpga_load.py --port COM6 sweep --seconds 2 --csv results.csv
-  python3 tools/fpga_load.py --port COM6 sweep --variants base simd insn   (bitstream without Zba/Zbb/Zbs)
+  python3 tools/fpga_load.py --port COM6 sweep --variants base simd     (only what the bitstream runs,
+   e.g. set_isa.py im; see README.md for which variants each configuration runs)
   (--seconds runs each program once with ITERS=1 to get its cycles, then picks ITERS so the
    measured window lasts that long at --clk-mhz, default 27; or give a fixed --iters)
   python3 tools/fpga_load.py frame build/core/corejson/insn.bin out.bin     (no serial port)
@@ -173,9 +174,9 @@ def main():
     sweep_p = sub.add_parser("sweep")
     sweep_p.add_argument("--targets", nargs="*", default=TARGETS); sweep_p.add_argument("--csv", default="fpga_results.csv")
     sweep_p.add_argument("--variants", nargs="*",
-                         help="only these variants (default: each target's VARIANTS). A bitstream built with some "
-                              "ENABLE_* switches off can't run the variants that use those instructions: e.g. with "
-                              "ENABLE_ZBA/ZBB/ZBS = 0, use --variants base simd insn")
+                         help="only these variants (default: each target's VARIANTS). A bitstream without some "
+                              "instructions can't run the variants that use them: e.g. on set_isa.py tcor, use "
+                              "--variants insn-tcor")
     for s in (run_p, sweep_p):
         s.add_argument("--iters", type=int, default=1, help="iterations of the timed loop (ignored with --seconds)")
         s.add_argument("--seconds", type=float,
@@ -200,7 +201,7 @@ def main():
             w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
             w.writeheader()
             for t in a.targets:
-                for v in bench_conf(t, "VARIANTS", "base b simd insn").split():
+                for v in bench_conf(t, "VARIANTS", "base b simd insn insn-tcor insn-utf8").split():
                     if a.variants and v not in a.variants:
                         continue
                     for pl in payloads(t):
