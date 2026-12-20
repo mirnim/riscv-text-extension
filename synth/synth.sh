@@ -6,6 +6,8 @@
 #   CONFIG  rv32im          RV32IM
 #           imb             RV32IM + Zba/Zbb/Zbs
 #           imcustom        RV32IM + custom-0 (TCOR, UTF8SEQ)
+#           imtcor          RV32IM + TCOR only
+#           imutf8          RV32IM + UTF8SEQ only
 #           full            everything
 #           nomul           RV32IM without the multiplier (rv32im minus this = the multiplier)
 #           default: rv32im imb imcustom nomul
@@ -78,13 +80,15 @@ mkdir -p lib
 [ -f "lib/$LIBFILE" ] || { echo "downloading $LIBFILE"; curl -sSfL -o "lib/$LIBFILE" "$URL"; }
 
 flags() {
-  # ZBA ZBB ZBS CUSTOM MUL
+  # ZBA ZBB ZBS TCOR UTF8SEQ MUL
   case $1 in
-    rv32im)   echo "0 0 0 0 1" ;;
-    imb)      echo "1 1 1 0 1" ;;
-    imcustom) echo "0 0 0 1 1" ;;
-    full)     echo "1 1 1 1 1" ;;
-    nomul)    echo "0 0 0 0 0" ;;
+    rv32im)   echo "0 0 0 0 0 1" ;;
+    imb)      echo "1 1 1 0 0 1" ;;
+    imcustom) echo "0 0 0 1 1 1" ;;
+    imtcor)   echo "0 0 0 1 0 1" ;;
+    imutf8)   echo "0 0 0 0 1 1" ;;
+    full)     echo "1 1 1 1 1 1" ;;
+    nomul)    echo "0 0 0 0 0 0" ;;
     *) return 1 ;;
   esac
 }
@@ -301,7 +305,7 @@ PY
 
 run() {
   local cfg=$1 dir=$OUT/$1
-  read -r zba zbb zbs cus mul < <(flags "$cfg")
+  read -r zba zbb zbs tcor utf8 mul < <(flags "$cfg")
   rm -rf "$dir"; mkdir -p "$dir"
   for f in $SRCS; do cp "$CPU/$f" "$dir/"; done
   cp "lib/$LIBFILE" "$dir/"
@@ -324,7 +328,12 @@ EOF
   sed -i -E 's/^package constants;//; s/^endpackage.*//' constants.sv
   sed -i -E "s/ENABLE_MUL = [01]/ENABLE_MUL = $mul/; s/ENABLE_ZBA = [01]/ENABLE_ZBA = $zba/;
              s/ENABLE_ZBB = [01]/ENABLE_ZBB = $zbb/; s/ENABLE_ZBS = [01]/ENABLE_ZBS = $zbs/;
-             s/ENABLE_CUSTOM = [01]/ENABLE_CUSTOM = $cus/" constants.sv
+             s/ENABLE_CUSTOM = [01]/ENABLE_CUSTOM = 0/" constants.sv
+  # constants.sv has one switch for both custom instructions; here is_custom only covers the
+  # disabled ones, so TCOR and UTF8SEQ can be left out separately.
+  sed -i -E "s/is_custom = \(op == ALU_TCOR\) \|\| \(op == ALU_UTF8_SEQ\);/is_custom = ((op == ALU_TCOR) \&\& !1'b$tcor) || ((op == ALU_UTF8_SEQ) \&\& !1'b$utf8);/" constants.sv
+  grep -q "!1'b$tcor) || ((op == ALU_UTF8_SEQ) && !1'b$utf8)" constants.sv ||
+    { echo "synth.sh: constants.sv's is_custom line has changed; update the rewrite" >&2; exit 1; }
   # core.sv gates the EX stage's alu_op with alu_op_enabled(); repeat that inside alu and divider
   # so each module drops the disabled ops when synthesized on its own (same behaviour).
   for m in alu.sv divider.sv; do
