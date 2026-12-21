@@ -1,7 +1,7 @@
 """Estimate cycles on the riscv_cpu 5-stage pipeline from a QEMU exec trace.
 
-Usage: cycles.py ELF LOG ITERS NBYTES   (same arguments as analyze.py;
-       LOG may be "-" to stream the trace from stdin instead of a file)
+Usage: cycles.py ELF LOG ITERS NBYTES
+       (LOG may be "-" to stream the trace from stdin instead of a file)
 
 Timing model, taken from riscv_cpu's RTL:
   * 1 cycle per instruction (no cache or memory stalls; all ALU ops 1 cycle,

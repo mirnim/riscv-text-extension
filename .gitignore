@@ -9,3 +9,4 @@ bench/jsmn/
 bench/build/
 bench/picohttpparser/
 bench/libb64/
+__pycache__/
