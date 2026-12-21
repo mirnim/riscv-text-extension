@@ -1,0 +1,7 @@
+POST /web/event.stw HTTP/1.1
+Host: www.samsungsmartcam.com
+Accept: */*
+Content-Length: 87
+Content-Type: application/x-www-form-urlencoded
+
+&username=&serial=KHNL6V2H20003LX&msg=&time=Oct-01-2016 07:44:47&type=m&youUrl=&picUrl=
