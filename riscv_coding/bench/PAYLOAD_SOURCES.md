@@ -2,7 +2,7 @@
 
 Every payload is IoT or embedded data published by a standards body, an IoT cloud's
 documentation, a weather service's API, or a public IoT traffic dataset. Each is used as
-published, except where the "Changes" column says otherwise. Nothing was written or filled
+published, except where the "Changes" column says otherwise (the JSON payloads are minified). Nothing was written or filled
 in by hand. Files are named `payload_<source>_<name>`. Retrieved 2026-11-25 (UTC).
 
 The previous payload set (the target libraries' own tests and other parsers' test suites)
@@ -10,19 +10,25 @@ is in `old_payloads/parser_tests/`, with its own `PAYLOAD_SOURCES.md`.
 
 ## JSON (corejson)
 
-| File | Bytes | Tokens | Source | Changes |
-|---|---|---|---|---|
-| `payload_senml_single.json` | 61 | 8 | RFC 8428 (SenML) §5.1.1 "Single Data Point": one temperature reading from a 1-wire sensor. https://www.rfc-editor.org/rfc/rfc8428.txt | The RFC's 3-space page indent is removed. |
-| `payload_azure_twin_patch.json` | 245 | 13 | Azure IoT Hub, "Understand and use device twins": the desired-properties patch example. https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-device-twins | None. (The page's full twin documents contain `...` and are not used.) |
-| `payload_aws_shadow.json` (default) | 433 | 39 | AWS IoT Core Developer Guide, "Device Shadow service documents": the complete shadow document (state, version, timestamp). https://docs.aws.amazon.com/iot/latest/developerguide/device-shadow-document.html | None. |
-| `payload_senml_multiple.json` | 451 | 84 | RFC 8428 §5.1.3 "Multiple Measurements": humidity, position and battery from a mobile device. | Page indent removed. |
-| `payload_wot_lamp.json` | 779 | 52 | W3C Web of Things Thing Description 1.1 (Recommendation, 2023-12-05), Example 1: the "MyLampThing" Thing Description. https://www.w3.org/TR/2023/REC-wot-thing-description11-20231205/ | None. |
-| `payload_senml_resolved.json` | 1097 | 118 | RFC 8428 §5.1.4 "Resolved Data": the §5.1.3 data in resolved form. | Page indent removed. |
-| `payload_wot_coap_lamp.json` | 1434 | 67 | W3C WoT TD 1.1, Appendix A.1 "MyLampThing Example with CoAP Protocol Binding". | None. |
-| `payload_wot_ventilator.json` | 2595 | 129 | W3C WoT TD 1.1, §9.3.3 "Composition": the "Smart Ventilator" Thing Description. | None. |
-| `payload_kma_midfcst.json` | 801 | 26 | Korea Meteorological Administration API Hub, mid-term forecast service `MidFcstInfoService/getMidFcst` (`stnId=108`, nationwide; `tmFc=202611250600`, the 06:00 KST forecast of 2026-11-25; `dataType=JSON`): https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService/getMidFcst . The `wfSv` field is the Korean forecast text; 480 of the 801 bytes are non-ASCII UTF-8. Fetching it needs your own API Hub key (`authKey`), which is not part of the response. | None (response body as received; SHA-256 `7c1e5eff...9fc69057`). |
+| File | Bytes | Formatted | Tokens | Source | Changes |
+|---|---|---|---|---|---|
+| `payload_senml_single.json` | 56 | 61 | 8 | RFC 8428 (SenML) §5.1.1 "Single Data Point": one temperature reading from a 1-wire sensor. https://www.rfc-editor.org/rfc/rfc8428.txt | Minified. |
+| `payload_azure_twin_patch.json` | 131 | 245 | 13 | Azure IoT Hub, "Understand and use device twins": the desired-properties patch example. https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-device-twins | Minified. (The page's full twin documents contain `...` and are not used.) |
+| `payload_aws_shadow.json` (default) | 198 | 433 | 39 | AWS IoT Core Developer Guide, "Device Shadow service documents": the complete shadow document (state, version, timestamp). https://docs.aws.amazon.com/iot/latest/developerguide/device-shadow-document.html | Minified. |
+| `payload_senml_multiple.json` | 406 | 451 | 84 | RFC 8428 §5.1.3 "Multiple Measurements": humidity, position and battery from a mobile device. | Minified. |
+| `payload_wot_lamp.json` | 518 | 779 | 52 | W3C Web of Things Thing Description 1.1 (Recommendation, 2023-12-05), Example 1: the "MyLampThing" Thing Description. https://www.w3.org/TR/2023/REC-wot-thing-description11-20231205/ | Minified. |
+| `payload_senml_resolved.json` | 1004 | 1097 | 118 | RFC 8428 §5.1.4 "Resolved Data": the §5.1.3 data in resolved form. | Minified. |
+| `payload_wot_coap_lamp.json` | 802 | 1434 | 67 | W3C WoT TD 1.1, Appendix A.1 "MyLampThing Example with CoAP Protocol Binding". | Minified. |
+| `payload_wot_ventilator.json` | 1209 | 2595 | 129 | W3C WoT TD 1.1, §9.3.3 "Composition": the "Smart Ventilator" Thing Description. | Minified. |
+| `payload_kma_midfcst.json` | 801 | 801 | 26 | Korea Meteorological Administration API Hub, mid-term forecast service `MidFcstInfoService/getMidFcst` (`stnId=108`, nationwide; `tmFc=202611250600`, the 06:00 KST forecast of 2026-11-25; `dataType=JSON`): https://apihub.kma.go.kr/api/typ02/openApi/MidFcstInfoService/getMidFcst . The `wfSv` field is the Korean forecast text; 480 of the 801 bytes are non-ASCII UTF-8. Fetching it needs your own API Hub key (`authKey`), which is not part of the response. | None (response body as received; SHA-256 `7c1e5eff...9fc69057`). |
 
 Token counts are objects + arrays + keys + values, as jsmn-style parsers count them.
+
+"Minified" means the whitespace outside strings is removed, as a device sends JSON; strings,
+numbers and escapes are byte for byte as published, and each file parses to the same value
+as the formatted document. "Formatted" is the size as published (for SenML, with the RFC's
+3-space page indent removed). The KMA response is already compact and is unchanged. The
+formatted files are in the repository's history.
 
 ## HTTP requests (picohttpparser)
 
